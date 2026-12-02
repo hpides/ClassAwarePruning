@@ -41,7 +41,7 @@ PRESET_NAMES = {
     "28": "mobilenet-smoke",
     "29": "efficientnet-smoke",
 }
-EXTRA_PRESETS = ("paper", "class-counts", "smoke", "smoke-all", "smoke-gtsrb")
+EXTRA_PRESETS = ("paper", "class-counts", "smoke", "smoke-all", "smoke-gtsrb", "finetune-gtsrb")
 SMOKE_CONFIG = {
     "dataset": "synthetic", "selected_classes": [1, 3], "num_pruning_samples": 2,
     "training.use_pretrained_model": False, "training.retrain_after_pruning": False,
@@ -105,6 +105,12 @@ def smoke_matrix(*, dataset="synthetic"):
 
 
 def preset(name, retrain_control=False):
+    if name == "finetune-gtsrb":
+        config_dir = Path(__file__).with_name("config")
+        for path in sorted((config_dir / "model").glob("*.yaml")):
+            yield {"model": path.stem}
+        return
+
     for method in RATIOS:
         prefix = method + "-"
         if name.startswith(prefix) and name.removeprefix(prefix) in {"distinct", "similar", "amount"}:
@@ -212,7 +218,8 @@ def main():
             runs = list(preset(name, args.retrain_control))
     except ValueError as exc:
         parser.error(str(exc))
-    entrypoint = Path(__file__).with_name("main.py").resolve()
+    finetuning = name == "finetune-gtsrb" and not args.grid
+    entrypoint = Path(__file__).with_name("finetune.py" if finetuning else "main.py").resolve()
     prefix = f"{'grid' if args.grid else name}-{datetime.now():%Y%m%d-%H%M%S}-"
     destination = (args.output or Path("outputs") / "sweeps").absolute()
     if args.execute:
@@ -241,6 +248,11 @@ def main():
         if args.execute:
             result = subprocess.run(command, check=False)
             results.append({"run": index, "exit_code": result.returncode, "command": command, "output": str(output)})
+            if finetuning:
+                results[-1]["model"] = config["model"]
+                if result.returncode == 0:
+                    results[-1]["checkpoint"] = str(output / "best.pt")
+            (sweep / "runs.json").write_text(json.dumps(results, indent=2) + "\n")
             if result.returncode and args.fail_fast:
                 break
     if args.execute:

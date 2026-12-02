@@ -64,6 +64,37 @@ Dataset roots default to `data/<dataset>`. CIFAR-10, Imagenette and GTSRB can do
 
 `num_pruning_samples` sets the calibration cap per class. The default is 10 for LRP-opt, 25 for OCAP and CATRO, and 500 for the other data-based methods. A seeded stratified split reserves validation images before choosing calibration data. Set `dataset.subsample_size_per_class` or `dataset.subsample_ratio` to reduce the dataset before splitting. `pruning.batch_size` controls calibration batching independently of training. Calibration and validation use deterministic transforms.
 
+## Prepare GTSRB baseline checkpoints
+
+Fine-tune all seven models once, each starting from its configured Torchvision ImageNet weights. This runs baseline training without pruning. Preview the commands first, or add `--execute` to run them sequentially on your GPU.
+
+```bash
+python experiments.py --experiment finetune-gtsrb --set device=cuda
+python experiments.py --experiment finetune-gtsrb --execute --fail-fast --set device=cuda
+```
+
+Defaults are AdamW with learning rate `0.0001`, batch size 16, seed 42, data augmentation, and all 43 classes. All model parameters are trainable. There is no fixed epoch limit. Each model stops after **five consecutive epochs without a strictly higher validation accuracy**, so ties count toward patience. `best.pt` is saved atomically on every improvement and remains available if training is interrupted. The best validation epoch is restored before a single test accuracy evaluation; the test split never selects the checkpoint.
+
+Each sweep writes `outputs/sweeps/finetune-gtsrb-<timestamp>-<id>/runs.json`, which maps model names to their checkpoint paths. Each numbered run directory contains `best.pt`, `metrics.json` with the validation history, best epoch, training time and test accuracy, and `.hydra/config.yaml` with the settings. The weights load directly through `model.pretrained_weights_path`. Initial runs download GTSRB and the ImageNet weights if they are not cached. W&B is not used by this entry point.
+
+To prepare just one model, use `finetune.py` directly. You can optionally impose an epoch limit or change patience with `training.epochs=30` or `training.patience=5`.
+
+```bash
+python finetune.py model=resnet18 device=cuda
+python finetune.py model=vit_b_16 device=cuda training.epochs=30
+```
+
+Use `--set dataset.root=/path/to/gtsrb --set dataset.download=false` with the sweep to use an existing dataset, or the same Hydra overrides without `--set` with `finetune.py`. Inputs keep the existing defaults of 32x32 for CNNs and 224x224 for ViT. Pass `--set dataset.image_size=224` to fine-tune every model at 224x224 instead. When reusing a checkpoint, retain its input size and dataset preprocessing. The existing validation split is seeded and stratified by class at the image level.
+
+For example, reuse a saved baseline for a pruning experiment without training the base again:
+
+```bash
+python main.py dataset=gtsrb model=resnet18 device=cuda \
+  model.pretrained_weights_path=/absolute/path/to/resnet18/run/best.pt \
+  training.train=false pruning=ocap pruning.pruning_ratio=0.75 \
+  'selected_classes=[1,3]'
+```
+
 ## Launch experiments
 
 The launcher previews the exact commands by default and creates an isolated output directory for each run with `--execute`. It returns a nonzero exit code if any launched run fails and records exit codes in `runs.json`.

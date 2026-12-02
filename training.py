@@ -1,5 +1,8 @@
 """Train against a validation set and restore the best epoch."""
 
+from itertools import count
+from pathlib import Path
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -7,8 +10,13 @@ from torch.nn import functional as F
 from evaluation import accuracy
 
 
-def fit(model, train, validation, device, cfg, *, retrain=False, rows=None, mask=None, teacher=None):
+def fit(model, train, validation, device, cfg, *, retrain=False, rows=None, mask=None, teacher=None,
+        checkpoint_path=None):
     epochs = cfg.retrain_epochs if retrain else cfg.epochs
+    if epochs is not None and (type(epochs) is not int or epochs < 1):
+        raise ValueError("The epoch limit must be a positive integer or null.")
+    if type(cfg.patience) is not int or cfg.patience < 1:
+        raise ValueError("Patience must be a positive integer.")
     kwargs = {"lr": cfg.lr_retrain if retrain else cfg.lr, "weight_decay": cfg.weight_decay}
     if cfg.optimizer == "sgd":
         kwargs["momentum"] = 0.9
@@ -18,8 +26,9 @@ def fit(model, train, validation, device, cfg, *, retrain=False, rows=None, mask
     best_accuracy = -1.0
     best_state = None
     best_epoch = 0
+    history = []
     batch_norms = [layer for layer in model.modules() if isinstance(layer, nn.BatchNorm2d)]
-    for epoch in range(1, epochs + 1):
+    for epoch in count(1):
         model.train()
         for images, labels in train:
             singleton = len(labels) == 1
@@ -49,13 +58,25 @@ def fit(model, train, validation, device, cfg, *, retrain=False, rows=None, mask
                     layer.train()
 
         val_accuracy = accuracy(model, validation, device, rows)
-        print(f"Epoch {epoch}/{epochs}, validation accuracy {val_accuracy:.2f}%", flush=True)
+        history.append({"epoch": epoch, "validation_accuracy_pct": val_accuracy})
+        print(f"Epoch {epoch}/{epochs if epochs is not None else 'unlimited'}, "
+              f"validation accuracy {val_accuracy:.2f}%", flush=True)
         if val_accuracy > best_accuracy:
             best_accuracy, best_epoch = val_accuracy, epoch
             best_state = {name: value.detach().to("cpu", copy=True) for name, value in model.state_dict().items()}
+            if checkpoint_path is not None:
+                path = Path(checkpoint_path)
+                temporary = path.with_suffix(path.suffix + ".tmp")
+                torch.save(best_state, temporary)
+                temporary.replace(path)
         if epoch - best_epoch >= cfg.patience:
+            print(f"Early stopping after {cfg.patience} epochs without validation improvement.", flush=True)
+            break
+        if epochs is not None and epoch >= epochs:
             break
 
     model.load_state_dict(best_state)
     model.zero_grad(set_to_none=True)
-    return {"best_epoch": best_epoch, "validation_accuracy_pct": best_accuracy}
+    return {"best_epoch": best_epoch, "validation_accuracy_pct": best_accuracy,
+            "epochs_completed": epoch, "stopped_early": epoch - best_epoch >= cfg.patience,
+            "history": history}

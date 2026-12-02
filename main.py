@@ -46,8 +46,8 @@ def validate(cfg):
     cap = cfg.dataset.subsample_size_per_class
     if (fraction is not None and not 0 < fraction <= 1) or (cap is not None and cap < 1):
         raise ValueError("Use a positive per-class sample cap or a fraction in (0, 1].")
-    if cfg.training.train and cfg.training.epochs < 1:
-        raise ValueError("training.epochs must be positive for base training.")
+    if cfg.training.train and cfg.training.epochs is not None and cfg.training.epochs < 1:
+        raise ValueError("training.epochs must be positive or null for base training.")
     if cfg.training.retrain_after_pruning and cfg.training.retrain_epochs < 1:
         raise ValueError("training.retrain_epochs must be positive for fine-tuning.")
     if cfg.evaluation.retraining_smoke_test and not cfg.training.retrain_after_pruning:

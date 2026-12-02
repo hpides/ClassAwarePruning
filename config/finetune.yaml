@@ -1,0 +1,25 @@
+defaults:
+  - config
+  - override dataset: gtsrb
+  - _self_
+
+selected_classes: null
+replace_last_layer: false
+
+dataset:
+  download: true
+
+training:
+  train: true
+  use_pretrained_model: true
+  retrain_after_pruning: false
+  # No fixed epoch limit. Stop after patience epochs without improvement.
+  epochs: null
+  patience: 5
+  lr: 0.0001
+  batch_size_train: 16
+  batch_size_test: 16
+
+hydra:
+  run:
+    dir: outputs/finetune/${model.name}/${now:%Y-%m-%d_%H-%M-%S-%f}
