@@ -4,6 +4,17 @@ This repository runs the pruning benchmark from [Analyzing the Efficiency of Cla
 
 ## Install and run
 
+For an x86-64 Linux server running on CPU, create the Conda environment from the repository root. It installs CPU builds of PyTorch and Torchvision and the rest of the runtime dependencies from `pyproject.toml`.
+
+```bash
+conda env create -f environment.yml
+conda activate cap-v2
+python -m pip check
+python experiments.py --experiment smoke-all --execute --set device=cpu
+```
+
+In a new shell, run `conda activate cap-v2` again before launching experiments.
+
 Python 3.10 or later is supported. Install a matching PyTorch and Torchvision build for your hardware, then install the project.
 
 ```bash
