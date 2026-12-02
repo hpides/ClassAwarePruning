@@ -50,6 +50,8 @@ def validate(cfg):
         raise ValueError("training.epochs must be positive for base training.")
     if cfg.training.retrain_after_pruning and cfg.training.retrain_epochs < 1:
         raise ValueError("training.retrain_epochs must be positive for fine-tuning.")
+    if cfg.evaluation.retraining_smoke_test and not cfg.training.retrain_after_pruning:
+        raise ValueError("Retraining smoke tests require training.retrain_after_pruning=true.")
     if min(cfg.training.batch_size_train, cfg.training.batch_size_test, cfg.training.patience) < 1:
         raise ValueError("Training batch sizes and patience must be positive.")
     if cfg.pruning.batch_size is not None and cfg.pruning.batch_size < 1:
@@ -65,6 +67,19 @@ def write_json(path, payload):
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n")
     temporary.replace(path)
+
+
+def verify_weight_mask(model, mask):
+    masked_weights = 0
+    for name, keep in mask.keep.items():
+        weight = model.get_submodule(name).weight.detach()
+        weight_chunks = weight.reshape(-1).split(1_000_000)
+        keep_chunks = keep.reshape(-1).split(1_000_000)
+        if any(weight_chunk.masked_select(~keep_chunk).count_nonzero().item()
+               for weight_chunk, keep_chunk in zip(weight_chunks, keep_chunks)):
+            raise ValueError(f"Unstructured pruning left nonzero weights at masked positions in {name}.")
+        masked_weights += keep.numel() - keep.count_nonzero().item()
+    return masked_weights
 
 
 def smoke_test(cfg, output, base, ratios, data, example, device):
@@ -92,14 +107,7 @@ def smoke_test(cfg, output, base, ratios, data, example, device):
         parameters = sum(parameter.numel() for parameter in model.parameters())
         masked_weights = 0
         if unstructured:
-            for name, keep in mask.keep.items():
-                weight = model.get_submodule(name).weight.detach()
-                weight_chunks = weight.reshape(-1).split(1_000_000)
-                keep_chunks = keep.reshape(-1).split(1_000_000)
-                if any(weight_chunk.masked_select(~keep_chunk).count_nonzero().item()
-                       for weight_chunk, keep_chunk in zip(weight_chunks, keep_chunks)):
-                    raise ValueError(f"Unstructured pruning left nonzero weights at masked positions in {name}.")
-                masked_weights += keep.numel() - keep.count_nonzero().item()
+            masked_weights = verify_weight_mask(model, mask)
             if not masked_weights or masked_weights != int(ratio * total_weights) or parameters != base_parameters:
                 raise ValueError("Unstructured pruning must meet the mask budget and preserve parameter count.")
         elif not any(plan.values()) or parameters >= base_parameters:
@@ -110,10 +118,31 @@ def smoke_test(cfg, output, base, ratios, data, example, device):
             logits = model(images.to(device))
             if logits.shape != (len(images), head.out_features) or not torch.isfinite(logits).all():
                 raise ValueError("The pruned model must produce finite logits with the expected shape.")
-        report["runs"].append({
+        row = {
             "requested_ratio": ratio, "parameters": parameters, "masked_weights": masked_weights,
             "pruned_channels": sum(map(len, plan.values())), "output_shape": list(logits.shape),
-        })
+        }
+        if cfg.evaluation.retraining_smoke_test:
+            torch.manual_seed(cfg.seed)
+            data.subset_train.generator.manual_seed(cfg.seed)
+            rows = torch.tensor(data.classes, device=device)
+            start = perf_counter()
+            row["retraining"] = fit(
+                model, data.subset_train, data.subset_validation, device, cfg.training,
+                retrain=True, rows=rows, mask=mask,
+            )
+            synchronize(device)
+            row["retraining_seconds"] = perf_counter() - start
+            if unstructured:
+                verify_weight_mask(model, mask)
+            row["test_samples"] = len(data.subset_test.dataset)
+            row["after_retraining"] = evaluate(
+                model, data.subset_test, device, data.classes, False,
+                cfg.evaluation.warmup_batches, cfg.inference_with_onnx,
+                expected_outputs=head.out_features,
+            )
+            print(f"Test accuracy after retraining: {row['after_retraining']['accuracy_pct']:.2f}%", flush=True)
+        report["runs"].append(row)
         write_json(output / "metrics.json", report)
         print(f"Pruning smoke test passed at ratio {ratio:g}", flush=True)
         del model, mask
@@ -139,7 +168,7 @@ def run(cfg, output):
                        checkpoint=cfg.model.pretrained_weights_path).to(device)
     print(f"{cfg.model.name} / {cfg.dataset.name} / {cfg.pruning.name} on {device}, classes {classes}", flush=True)
 
-    if cfg.evaluation.pruning_smoke_test:
+    if cfg.evaluation.pruning_smoke_test or cfg.evaluation.retraining_smoke_test:
         return smoke_test(cfg, output, base, ratios, data, example, device)
 
     def test(model, narrowed):

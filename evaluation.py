@@ -44,7 +44,7 @@ def onnx_predictor(model, example, device):
 
 
 @torch.no_grad()
-def evaluate(model, loader, device, classes, narrowed, warmup, with_onnx=False):
+def evaluate(model, loader, device, classes, narrowed, warmup, with_onnx=False, *, expected_outputs=None):
     model.eval()
     predict = model
     if with_onnx:
@@ -67,6 +67,10 @@ def evaluate(model, loader, device, classes, narrowed, warmup, with_onnx=False):
         if not with_onnx:
             synchronize(device)
         batch_times.append(perf_counter() - start)
+        if expected_outputs is not None and (
+            predictions.shape != (len(images), expected_outputs) or not torch.isfinite(predictions).all()
+        ):
+            raise ValueError("The pruned model must produce finite logits with the expected shape.")
         target = labels if narrowed else class_tensor[labels]
         correct = predictions.argmax(1) == target
         hits.scatter_add_(0, labels, correct.long())

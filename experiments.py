@@ -41,7 +41,7 @@ PRESET_NAMES = {
     "28": "mobilenet-smoke",
     "29": "efficientnet-smoke",
 }
-EXTRA_PRESETS = ("paper", "class-counts", "smoke", "smoke-all")
+EXTRA_PRESETS = ("paper", "class-counts", "smoke", "smoke-all", "smoke-gtsrb")
 SMOKE_CONFIG = {
     "dataset": "synthetic", "selected_classes": [1, 3], "num_pruning_samples": 2,
     "training.use_pretrained_model": False, "training.retrain_after_pruning": False,
@@ -65,8 +65,24 @@ def study_grid(method, class_sets, ratios=None, **extra):
     })
 
 
-def smoke_matrix():
+def smoke_matrix(*, dataset="synthetic"):
     from pruning import method_incompatibility
+
+    base = {
+        **SMOKE_CONFIG,
+        "dataset": dataset,
+        "training.train": False,
+        "replace_last_layer": False,
+        "evaluation.pruning_smoke_test": True,
+    }
+    if dataset == "gtsrb":
+        base.update({
+            "dataset.download": True,
+            "training.retrain_after_pruning": True,
+            "training.retrain_epochs": 1,
+            "evaluation.pruning_smoke_test": False,
+            "evaluation.retraining_smoke_test": True,
+        })
 
     config_dir = Path(__file__).with_name("config")
     models = sorted(path.stem for path in (config_dir / "model").glob("*.yaml"))
@@ -81,11 +97,10 @@ def smoke_matrix():
             skipped.append({**config, "reason": reason})
         else:
             ratio = 0.75 if method["pruning"] == "ocap" and "pruning.variant" not in method else 0.25
-            runs.append({
-                **SMOKE_CONFIG, **config, "pruning.pruning_ratio": ratio,
-                "training.train": False, "replace_last_layer": False,
-                "evaluation.pruning_smoke_test": True,
-            })
+            run = {**base, **config, "pruning.pruning_ratio": ratio}
+            if dataset == "gtsrb":
+                run["training.batch_size_train"] = 8 if model == "vit_b_16" else 32
+            runs.append(run)
     return runs, skipped
 
 
@@ -191,8 +206,8 @@ def main():
     try:
         if args.grid:
             runs = list(grid_runs({}, parse_grid(args.grid)))
-        elif name == "smoke-all":
-            runs, skipped = smoke_matrix()
+        elif name in {"smoke-all", "smoke-gtsrb"}:
+            runs, skipped = smoke_matrix(dataset="gtsrb" if name == "smoke-gtsrb" else "synthetic")
         else:
             runs = list(preset(name, args.retrain_control))
     except ValueError as exc:

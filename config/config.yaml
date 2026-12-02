@@ -45,6 +45,7 @@ training:
 
 evaluation:
   pruning_smoke_test: false
+  retraining_smoke_test: false
   warmup_batches: 2
   count_flops: true
   save_models: false

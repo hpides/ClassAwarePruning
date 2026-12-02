@@ -52,11 +52,16 @@ python experiments.py --experiment paper --set dataset.root=/path/to/imagenet
 python experiments.py --experiment 25 --retrain-control --set dataset.root=/path/to/imagenet --execute
 python experiments.py --experiment smoke --execute
 python experiments.py --experiment smoke-all --execute
+python experiments.py --experiment smoke-gtsrb --execute --fail-fast
 ```
 
 The `paper` preset sweeps Similar and Distinct ImageNet subsets on VGG-16 and ResNet-18. `class-counts` provides the 3-, 10- and 30-class sweeps. Legacy preset numbers 1–29 are still available, including the 50-class presets, the ViT comparison, CATRO, and mobile smoke tests. Ratios from earlier experiments are starting points for sweeps. Compare the measured reduction across methods because the same input ratio has different meanings.
 
 `smoke-all` tests every configured model and pruning strategy on synthetic data. It also exercises APoZ, sensitivity, and OCAP-FR. It runs pruning and one post-pruning forward pass with the original classifier head. Each supported pair must produce finite logits and either reduce the parameter count (structured) or meet its weight-mask budget (unstructured). The sweep records supported runs in `runs.json` and incompatible combinations in `skipped.json`.
+
+`smoke-gtsrb` uses the same model/strategy matrix, pruning ratios, and two calibration images per class. It calibrates on GTSRB, fine-tunes for one epoch on its training subset, and records accuracy on the official test split in `metrics.json` under `after_retraining`. It keeps the 43-output classifier and uses classes `[1,3]` for calibration, training, and accuracy by default. Pass `--set selected_classes=null` to include all 43 classes. As in `smoke-all`, the base models start from random weights.
+
+The GTSRB preset enables [Torchvision's dataset download](https://docs.pytorch.org/vision/stable/generated/torchvision.datasets.GTSRB.html) to `data/gtsrb` on first use. To use an existing Torchvision-format copy, pass `--set dataset.root=/path/to/gtsrb --set dataset.download=false`. The loader expects the `gtsrb/GTSRB/Training` and `gtsrb/GTSRB/Final_Test/Images` directories and the `gtsrb/GT-final_test.csv` file below that root. The preset requires the regular project dependencies and makes no pretrained-weight downloads.
 
 Build a custom Cartesian product using repeated `--grid` options. Each grid dimension is a JSON list. Use `--set` for Hydra `key=value` overrides shared by the runs.
 
