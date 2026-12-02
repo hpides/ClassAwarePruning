@@ -1,0 +1,260 @@
+"""Run one model/dataset/strategy combination at one or more pruning ratios."""
+
+import json
+from copy import deepcopy
+from math import isfinite
+from pathlib import Path
+from time import perf_counter
+
+import hydra
+import torch
+from hydra.core.hydra_config import HydraConfig
+from omegaconf import ListConfig, OmegaConf
+
+from data import class_ids, make_loaders, model_num_classes, selected_classes
+from evaluation import evaluate, profile_model
+from models import build_model, classifier, select_classes
+from pruning import DATA_FREE, prune_variants, synchronize, validate_method
+from pruning.structure import apply_plan
+from pruning.unstructured import WeightMask, global_masks, weight_scores, weights
+from training import fit
+
+
+def validate(cfg):
+    value = cfg.pruning.pruning_ratio
+    ratios = list(value) if isinstance(value, (list, tuple, ListConfig)) else [value]
+    if not ratios or any(not isinstance(ratio, (int, float)) or isinstance(ratio, bool)
+                         or not isfinite(ratio) or not 0 <= ratio <= 1 for ratio in ratios):
+        raise ValueError("pruning.pruning_ratio must contain numbers between 0 and 1.")
+    classes, available = selected_classes(cfg), set(class_ids(cfg))
+    if not classes or len(set(classes)) != len(classes) or any(
+        type(label) is not int or label not in available for label in classes
+    ):
+        raise ValueError(f"selected_classes must contain distinct class IDs from {cfg.dataset.name}.")
+    if len(classes) < 2 and cfg.pruning.name == "catro" and any(ratios):
+        raise ValueError("CATRO requires at least two selected classes.")
+    validate_method(cfg.model.name, cfg.pruning)
+    if cfg.model.name == "vit_b_16" and cfg.dataset.image_size not in (None, 224):
+        raise ValueError("ViT-B/16 requires 224-pixel inputs.")
+    if cfg.dataset.image_size is not None:
+        minimum = 32 if cfg.model.name == "vgg16" else 1
+        if cfg.dataset.image_size < minimum:
+            raise ValueError(f"{cfg.model.name} requires images of at least {minimum} pixels per side.")
+    if not 0 < cfg.dataset.val_split < 1:
+        raise ValueError("dataset.val_split must be between 0 and 1.")
+    fraction = cfg.dataset.subsample_ratio
+    cap = cfg.dataset.subsample_size_per_class
+    if (fraction is not None and not 0 < fraction <= 1) or (cap is not None and cap < 1):
+        raise ValueError("Use a positive per-class sample cap or a fraction in (0, 1].")
+    if cfg.training.train and cfg.training.epochs < 1:
+        raise ValueError("training.epochs must be positive for base training.")
+    if cfg.training.retrain_after_pruning and cfg.training.retrain_epochs < 1:
+        raise ValueError("training.retrain_epochs must be positive for fine-tuning.")
+    if min(cfg.training.batch_size_train, cfg.training.batch_size_test, cfg.training.patience) < 1:
+        raise ValueError("Training batch sizes and patience must be positive.")
+    if cfg.pruning.batch_size is not None and cfg.pruning.batch_size < 1:
+        raise ValueError("pruning.batch_size must be positive or null.")
+    if cfg.use_knowledge_distillation and (
+        not cfg.training.retrain_after_pruning or cfg.pruning.name.startswith("unstructured_")
+    ):
+        raise ValueError("Distillation requires structured pruning with retraining enabled.")
+    return ratios
+
+
+def write_json(path, payload):
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n")
+    temporary.replace(path)
+
+
+def smoke_test(cfg, output, base, ratios, data, example, device):
+    if cfg.replace_last_layer or any(ratio <= 0 for ratio in ratios):
+        raise ValueError("Pruning smoke tests require replace_last_layer=false and positive pruning ratios.")
+    _, head = classifier(base)
+    # The randomly initialized torchvision ViT head is all zero. A nonzero
+    # head gives supervised scoring methods a signal on synthetic inputs.
+    if cfg.model.name == "vit_b_16" and not cfg.training.use_pretrained_model and not cfg.model.pretrained_weights_path:
+        head.reset_parameters()
+    base.eval()
+    base_parameters = sum(parameter.numel() for parameter in base.parameters())
+    report = {
+        "config": OmegaConf.to_container(cfg, resolve=True),
+        "device": str(device),
+        "classes": data.classes,
+        "calibration_samples_per_class": data.calibration_counts,
+        "baseline": {"parameters": base_parameters},
+        "runs": [],
+    }
+    variants = prune_variants(base, cfg, ratios, data.calibration, example, device, data.classes)
+    unstructured = cfg.pruning.name.startswith("unstructured_")
+    total_weights = sum(weight.numel() for weight in weights(base).values()) if unstructured else 0
+    for ratio, (model, plan, mask, _, _, _) in zip(ratios, variants):
+        parameters = sum(parameter.numel() for parameter in model.parameters())
+        masked_weights = 0
+        if unstructured:
+            for name, keep in mask.keep.items():
+                weight = model.get_submodule(name).weight.detach()
+                weight_chunks = weight.reshape(-1).split(1_000_000)
+                keep_chunks = keep.reshape(-1).split(1_000_000)
+                if any(weight_chunk.masked_select(~keep_chunk).count_nonzero().item()
+                       for weight_chunk, keep_chunk in zip(weight_chunks, keep_chunks)):
+                    raise ValueError(f"Unstructured pruning left nonzero weights at masked positions in {name}.")
+                masked_weights += keep.numel() - keep.count_nonzero().item()
+            if not masked_weights or masked_weights != int(ratio * total_weights) or parameters != base_parameters:
+                raise ValueError("Unstructured pruning must meet the mask budget and preserve parameter count.")
+        elif not any(plan.values()) or parameters >= base_parameters:
+            raise ValueError("Structured pruning must remove channels and reduce parameter count.")
+
+        with torch.no_grad():
+            images, _ = next(iter(data.subset_test))
+            logits = model(images.to(device))
+            if logits.shape != (len(images), head.out_features) or not torch.isfinite(logits).all():
+                raise ValueError("The pruned model must produce finite logits with the expected shape.")
+        report["runs"].append({
+            "requested_ratio": ratio, "parameters": parameters, "masked_weights": masked_weights,
+            "pruned_channels": sum(map(len, plan.values())), "output_shape": list(logits.shape),
+        })
+        write_json(output / "metrics.json", report)
+        print(f"Pruning smoke test passed at ratio {ratio:g}", flush=True)
+        del model, mask
+    return report
+
+
+def run(cfg, output):
+    ratios = validate(cfg)
+    device = torch.device(cfg.device or ("cuda" if torch.cuda.is_available()
+                          else "mps" if torch.backends.mps.is_available() else "cpu"))
+    torch.manual_seed(cfg.seed)
+    samples = cfg.num_pruning_samples
+    if samples is None:
+        samples = cfg.pruning.get("samples_per_class", 500)
+    if type(samples) is not int or samples < 1:
+        raise ValueError("num_pruning_samples must be a positive number of samples per class.")
+    data = make_loaders(cfg, calibrate=cfg.pruning.name not in DATA_FREE and any(ratios), samples_per_class=samples)
+    classes = data.classes
+    example = torch.zeros(1, 3, data.image_size, data.image_size, device=device)
+    num_classes = model_num_classes(cfg)
+    base = build_model(cfg.model.name, num_classes, pretrained=cfg.training.use_pretrained_model,
+                       imagenette_head=cfg.dataset.name == "imagenette" and not cfg.dataset.use_imagenet_labels,
+                       checkpoint=cfg.model.pretrained_weights_path).to(device)
+    print(f"{cfg.model.name} / {cfg.dataset.name} / {cfg.pruning.name} on {device}, classes {classes}", flush=True)
+
+    if cfg.evaluation.pruning_smoke_test:
+        return smoke_test(cfg, output, base, ratios, data, example, device)
+
+    def test(model, narrowed):
+        return evaluate(model, data.subset_test, device, classes, narrowed,
+                        cfg.evaluation.warmup_batches, cfg.inference_with_onnx)
+
+    base_training = None
+    if cfg.training.train:
+        base_training = fit(base, data.train, data.validation, device, cfg.training)
+        if cfg.evaluation.save_models:
+            torch.save(base.state_dict(), output / "base.pt")
+
+    baseline = {**test(base, False), **profile_model(base, example, cfg.evaluation.count_flops)}
+    base_weight_counts = {name: p.numel() for name, p in weights(base).items()}
+    report = {
+        "config": OmegaConf.to_container(cfg, resolve=True),
+        "device": str(device),
+        "classes": classes,
+        "calibration_samples_per_class": data.calibration_counts,
+        "base_training": base_training,
+        "baseline": baseline,
+        "runs": [],
+    }
+
+    rows = None if cfg.replace_last_layer else torch.tensor(classes, device=device)
+    variants = prune_variants(base, cfg, ratios, data.calibration, example, device, classes)
+    for index, (ratio, variant) in enumerate(zip(ratios, variants), start=1):
+        model, plan, mask, calibration, selection, removal = variant
+        immediate = test(model, cfg.replace_last_layer)
+        model_stats = profile_model(model, example, cfg.evaluation.count_flops)
+        current_weights = weights(model)
+        counts = {name: p.numel() for name, p in current_weights.items()}
+        original_channels = {name: base.get_submodule(name).weight.shape[0] for name in plan}
+        row = {
+            "requested_ratio": ratio,
+            "selection_seconds": calibration + selection,
+            "shared_calibration_seconds": calibration,
+            "removal_seconds": removal,
+            "pruning_seconds": calibration + selection + removal,
+            "after_pruning": immediate,
+            "model": model_stats,
+            "parameter_reduction": 1 - model_stats["parameters"] / baseline["parameters"],
+            "layer_weight_reduction": {name: 1 - counts[name] / old for name, old in base_weight_counts.items()},
+            "root_channel_reduction": {name: len(indices) / original_channels[name] for name, indices in plan.items()},
+        }
+        if "flops" in baseline:
+            row["flops_reduction"] = 1 - model_stats["flops"] / baseline["flops"]
+        if cfg.training.retrain_after_pruning:
+            torch.manual_seed(cfg.seed)
+            data.subset_train.generator.manual_seed(cfg.seed)
+            start = perf_counter()
+            teacher = None
+            if cfg.use_knowledge_distillation:
+                teacher = deepcopy(base)
+                if cfg.replace_last_layer:
+                    select_classes(teacher, classes)
+                excess = sum(p.numel() for p in teacher.parameters()) - model_stats["parameters"]
+                magnitude = weight_scores(teacher, "unstructured_magnitude", None, device, cfg.seed)
+                prunable = sum(values.numel() for values in magnitude.values())
+                teacher_mask = WeightMask(global_masks(magnitude, min(1.0, excess / prunable)))
+                del magnitude
+                teacher_mask.to(device).apply(teacher)
+                fit(teacher, data.subset_train, data.subset_validation, device, cfg.training,
+                    retrain=True, rows=rows, mask=teacher_mask)
+                del teacher_mask
+            row["retraining"] = fit(
+                model, data.subset_train, data.subset_validation, device, cfg.training,
+                retrain=True, rows=rows, mask=mask, teacher=teacher,
+            )
+            del teacher
+            synchronize(device)
+            row["retraining_seconds"] = perf_counter() - start
+            row["after_retraining"] = test(model, cfg.replace_last_layer)
+        row["total_preparation_seconds"] = row["pruning_seconds"] + row.get("retraining_seconds", 0)
+
+        if cfg.pruning.name.startswith("unstructured_"):
+            zeros = {name: p.numel() - p.count_nonzero().item() for name, p in current_weights.items()}
+            row["weight_sparsity"] = sum(zeros.values()) / sum(counts.values())
+            row["layer_sparsity"] = {name: zeros[name] / count for name, count in counts.items()}
+            masked = sum(m.numel() - m.count_nonzero().item() for m in mask.keep.values())
+            row["masked_weight_fraction"] = masked / sum(counts.values())
+            row["effective_parameter_reduction"] = 1 - (model_stats["parameters"] - masked) / baseline["parameters"]
+
+        if cfg.evaluation.save_models:
+            path = output / f"pruned-{index:03d}.pt"
+            torch.save({
+                "state_dict": model.state_dict(), "model": cfg.model.name,
+                "num_classes": num_classes, "image_size": data.image_size,
+                "classes": classes, "narrowed": cfg.replace_last_layer, "plan": plan,
+            }, path)
+            row["checkpoint"] = path.name
+        report["runs"].append(row)
+        write_json(output / "metrics.json", report)
+        reduction = (f"weight sparsity {row['weight_sparsity']:.2%}" if "weight_sparsity" in row
+                     else f"parameters removed {row['parameter_reduction']:.2%}")
+        print(f"Ratio {ratio:g} | accuracy {immediate['macro_accuracy_pct']:.2f}% | {reduction}", flush=True)
+        del model, mask, current_weights, variant
+    return report
+
+
+@hydra.main(config_path="config", config_name="config", version_base=None)
+def main(cfg):
+    output = Path(HydraConfig.get().runtime.output_dir)
+    if cfg.log_results:
+        import wandb
+
+        with wandb.init(project="ClassAwarePruning", name=cfg.run_name,
+                        config=OmegaConf.to_container(cfg, resolve=True)) as tracking:
+            report = run(cfg, output)
+            for row in report["runs"]:
+                tracking.log({"baseline": report["baseline"], **row})
+    else:
+        run(cfg, output)
+    print(f"Metrics saved to {output / 'metrics.json'}")
+
+
+if __name__ == "__main__":
+    main()

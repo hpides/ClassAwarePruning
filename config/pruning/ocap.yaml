@@ -1,0 +1,6 @@
+name: ocap
+pruning_ratio: 0.99
+samples_per_class: 25
+activation_func: auto
+variant: ab
+negative_slope: 0.14

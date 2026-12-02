@@ -1,0 +1,5 @@
+name: catro
+pruning_ratio: 0.5
+samples_per_class: 25
+tolerance: 1.0e-6
+expansion_only: false

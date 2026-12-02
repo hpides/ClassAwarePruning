@@ -1,0 +1,54 @@
+defaults:
+  - model: vgg16
+  - dataset: imagenet
+  - pruning: ocap
+  - _self_
+
+seed: 42
+device: null
+selected_classes: null
+num_pruning_samples: null
+replace_last_layer: true
+run_name: null
+log_results: false
+inference_with_onnx: false
+use_knowledge_distillation: false
+
+dataset:
+  root: null
+  download: false
+  image_size: null
+  val_split: 0.1
+  num_workers: 0
+  use_imagenet_labels: false
+  subsample_ratio: null
+  subsample_size_per_class: null
+
+pruning:
+  batch_size: 16
+  use_original_labels: true
+
+training:
+  train: false
+  use_pretrained_model: true
+  use_data_augmentation: true
+  retrain_after_pruning: true
+  retrain_epochs: 100
+  batch_size_train: 128
+  batch_size_test: 128
+  lr: 0.0005
+  lr_retrain: 0.00001
+  weight_decay: 0.0001
+  epochs: 30
+  patience: 5
+  optimizer: adamw
+
+evaluation:
+  pruning_smoke_test: false
+  warmup_batches: 2
+  count_flops: true
+  save_models: false
+
+hydra:
+  run:
+    dir: outputs/${now:%Y-%m-%d}/${now:%H-%M-%S-%f}

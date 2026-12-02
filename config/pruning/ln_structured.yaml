@@ -1,0 +1,5 @@
+name: ln_structured
+pruning_ratio: 0.5
+norm: 1
+pruning_scope: layer
+expansion_only: false
