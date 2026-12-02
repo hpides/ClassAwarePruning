@@ -1,0 +1,12 @@
+name: cap-v2-cuda
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.11
+  - pip
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cu126
+      - torch==2.7.1+cu126
+      - torchvision==0.22.1+cu126
+      - -e .

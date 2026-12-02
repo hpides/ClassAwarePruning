@@ -15,6 +15,17 @@ python experiments.py --experiment smoke-all --execute --set device=cpu
 
 In a new shell, run `conda activate cap-v2` again before launching experiments.
 
+For an x86-64 Linux server with an NVIDIA GPU and a driver compatible with CUDA 12.6, use `environment.cuda.yml`.
+
+```bash
+conda env create -f environment.cuda.yml
+conda activate cap-v2-cuda
+python -c "import torch; print(torch.__version__, torch.version.cuda); assert torch.cuda.is_available(); print(torch.cuda.get_device_name(0))"
+python experiments.py --experiment smoke-gtsrb --execute --fail-fast --set device=cuda
+```
+
+To switch an existing `cap-v2` environment to the same CUDA build, activate it and run `python -m pip install --upgrade torch==2.7.1+cu126 torchvision==0.22.1+cu126 --index-url https://download.pytorch.org/whl/cu126`. This uses the [official PyTorch version pairing](https://pytorch.org/get-started/previous-versions/). The wheels install the CUDA runtime dependencies. The server needs a compatible NVIDIA driver, which you can inspect with `nvidia-smi`.
+
 Python 3.10 or later is supported. Install a matching PyTorch and Torchvision build for your hardware, then install the project.
 
 ```bash
