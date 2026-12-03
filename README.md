@@ -146,6 +146,15 @@ python experiments.py --grid 'dataset=["synthetic"]' \
 
 ## Outputs
 
+Plot a GTSRB retraining smoke sweep with one model per row and one pruning strategy per column:
+
+```bash
+python -m pip install -e '.[plotting]'
+python plotting/plot_smoke.py outputs/sweeps/smoke-gtsrb-20261203-131212-1f7q73bv
+```
+
+The sweep's `plots/` folder receives a PNG and a vector PDF, plus `measurements.csv` and `plot_summary.json`. Each panel shows post-retraining test accuracy on the left axis and measured sample latency in milliseconds on the right. The default x-axis is `(removed parameters + masked weights) / original parameters`: physical removal for structured pruning and masks for unstructured pruning. Use `--degree physical` for physical removal only, which places unstructured results at zero. Requested pruning ratios are never used as measured fractions. Unsupported pairs are marked, and OCAP-AB/FR and TorchPruner attribution variants get separate columns. A sweep with one degree per pair produces isolated markers; sweeps with multiple degrees connect the measured points. Accuracy scales are shared across the grid and latency scales within each model row.
+
 Each run writes `metrics.json` with baseline and per-ratio accuracy, per-class and macro accuracy, batch and per-sample inference latency, dense FLOPs, parameter counts, state-dict size, pruning distribution, and preparation timings. Fine-tuning restores the best validation epoch before test evaluation. The baseline uses the full classifier. The pruned model defaults to a physically narrowed head in the order of `selected_classes`. A zero-ratio control measures the effect of this classifier change alone.
 
 `parameter_reduction` measures physical parameter removal. Unstructured methods additionally report actual weight sparsity and `effective_parameter_reduction`, which includes masked weights. FLOPs and size describe the dense PyTorch representation, including when its weights are sparse.
