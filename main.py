@@ -11,6 +11,7 @@ import torch
 from hydra.core.hydra_config import HydraConfig
 from omegaconf import ListConfig, OmegaConf
 
+from checkpoints import resolve_pretrained_checkpoint
 from data import class_ids, make_loaders, model_num_classes, selected_classes
 from evaluation import evaluate, profile_model
 from models import build_model, classifier, select_classes
@@ -150,6 +151,10 @@ def smoke_test(cfg, output, base, ratios, data, example, device):
 
 
 def run(cfg, output):
+    checkpoint = resolve_pretrained_checkpoint(cfg)
+    if checkpoint is not None:
+        cfg.model.pretrained_weights_path = str(checkpoint)
+        print(f"Loading checkpoint: {checkpoint}", flush=True)
     ratios = validate(cfg)
     device = torch.device(cfg.device or ("cuda" if torch.cuda.is_available()
                           else "mps" if torch.backends.mps.is_available() else "cpu"))

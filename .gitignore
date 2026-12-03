@@ -7,3 +7,5 @@ data/
 wandb/
 build/
 *.egg-info/
+/checkpoints/**/*.pt
+/checkpoints/**/*.tmp

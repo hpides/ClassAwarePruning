@@ -49,7 +49,7 @@ python main.py dataset=imagenet dataset.root=/path/to/imagenet \
   'selected_classes=[724,628,484,576,625,814,472,780,554,871]'
 ```
 
-For a local checkpoint, set `model.pretrained_weights_path=/path/to/weights.pth`. It must have the full dataset-specific head and can be either a state dict or a dictionary with a `state_dict` key. For CIFAR-10 and GTSRB, Torchvision initialization loads ImageNet features and creates a new classifier. Set `training.train=true` to fit that head and the base network before pruning. Imagenette can initialize a ten-output head directly from the matching ImageNet rows.
+For a local checkpoint, set `model.pretrained_weights_path=/path/to/weights.pth`. It must have the full dataset-specific head and can be either a state dict or a dictionary with a `state_dict` key. Explicit paths take precedence over automatic checkpoint selection, including when `training.use_pretrained_model=false`. On GTSRB, `training.use_pretrained_model=true` loads `checkpoints/gtsrb/<model>.pt`. A missing checkpoint raises an error. On CIFAR-10, the flag initializes ImageNet features and a new classifier; set `training.train=true` to fit them before pruning. Imagenette can initialize a ten-output head directly from the matching ImageNet rows. Use `finetune.py` to prepare new GTSRB baselines from ImageNet.
 
 | Component | Available values |
 |---|---|
@@ -86,13 +86,30 @@ python finetune.py model=vit_b_16 device=cuda training.epochs=30
 
 Use `--set dataset.root=/path/to/gtsrb --set dataset.download=false` with the sweep to use an existing dataset, or the same Hydra overrides without `--set` with `finetune.py`. Inputs keep the existing defaults of 32x32 for CNNs and 224x224 for ViT. Pass `--set dataset.image_size=224` to fine-tune every model at 224x224 instead. When reusing a checkpoint, retain its input size and dataset preprocessing. The existing validation split is seeded and stratified by class at the image level.
 
-For example, reuse a saved baseline for a pruning experiment without training the base again:
+Copy completed sweep checkpoints into the permanent model directory:
+
+```bash
+python checkpoints.py outputs/sweeps/finetune-gtsrb-20261202-142956-y4a3spcj
+```
+
+This creates `checkpoints/gtsrb/<model>.pt` and `<model>.json` for each successful run. The JSON sidecar keeps the source report, preprocessing, source run and SHA-256 checksum. Copies are verified and the original sweep is retained. The importer works after transferring a sweep from another server and refuses to replace different existing weights. The `.pt` files are ignored by Git, so copy the `checkpoints/` folder separately when transferring the repository without its data files.
+
+`main.py` and experiments launched through `experiments.py` select these GTSRB weights with `training.use_pretrained_model=true`. Loading uses the repository directory regardless of the current working directory. Saved input sizes are applied when `dataset.image_size=null`; conflicting sizes or preprocessing raise an error. `finetune.py` and the `finetune-gtsrb` preset always start from ImageNet weights to create new baselines.
+
+For example, reuse a registered baseline for a pruning experiment without training the base again:
 
 ```bash
 python main.py dataset=gtsrb model=resnet18 device=cuda \
-  model.pretrained_weights_path=/absolute/path/to/resnet18/run/best.pt \
+  training.use_pretrained_model=true \
   training.train=false pruning=ocap pruning.pruning_ratio=0.75 \
   'selected_classes=[1,3]'
+```
+
+Use the registered checkpoint for each model in the GTSRB smoke matrix:
+
+```bash
+python experiments.py --experiment smoke-gtsrb --execute --fail-fast \
+  --set device=cuda --set training.use_pretrained_model=true
 ```
 
 ## Launch experiments

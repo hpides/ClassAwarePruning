@@ -1,0 +1,280 @@
+{
+  "config": {
+    "model": {
+      "name": "resnet18",
+      "pretrained_weights_path": null,
+      "skip_first_layers": 3
+    },
+    "dataset": {
+      "name": "gtsrb",
+      "num_classes": 43,
+      "root": null,
+      "download": true,
+      "image_size": null,
+      "val_split": 0.1,
+      "num_workers": 0,
+      "use_imagenet_labels": false,
+      "subsample_ratio": null,
+      "subsample_size_per_class": null
+    },
+    "pruning": {
+      "name": "ocap",
+      "pruning_ratio": 0.99,
+      "samples_per_class": 25,
+      "activation_func": "auto",
+      "variant": "ab",
+      "negative_slope": 0.14,
+      "batch_size": 16,
+      "use_original_labels": true
+    },
+    "seed": 42,
+    "device": "cuda",
+    "selected_classes": null,
+    "num_pruning_samples": null,
+    "replace_last_layer": false,
+    "run_name": "finetune-gtsrb-20261202-142956-y4a3spcj-0004",
+    "log_results": false,
+    "inference_with_onnx": false,
+    "use_knowledge_distillation": false,
+    "training": {
+      "train": true,
+      "use_pretrained_model": true,
+      "use_data_augmentation": true,
+      "retrain_after_pruning": false,
+      "retrain_epochs": 100,
+      "batch_size_train": 16,
+      "batch_size_test": 16,
+      "lr": 0.0001,
+      "lr_retrain": 1e-05,
+      "weight_decay": 0.0001,
+      "epochs": null,
+      "patience": 5,
+      "optimizer": "adamw"
+    },
+    "evaluation": {
+      "pruning_smoke_test": false,
+      "retraining_smoke_test": false,
+      "warmup_batches": 2,
+      "count_flops": true,
+      "save_models": false
+    }
+  },
+  "model": "resnet18",
+  "dataset": "gtsrb",
+  "device": "cuda",
+  "initial_weights": "ResNet18_Weights.IMAGENET1K_V1",
+  "classes": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42
+  ],
+  "image_size": 32,
+  "normalization": {
+    "mean": [
+      0.3403,
+      0.3121,
+      0.3214
+    ],
+    "std": [
+      0.2724,
+      0.2608,
+      0.2669
+    ]
+  },
+  "train_samples": 23976,
+  "validation_samples": 2664,
+  "test_samples": 12630,
+  "training": {
+    "best_epoch": 30,
+    "validation_accuracy_pct": 99.21171171171171,
+    "epochs_completed": 35,
+    "stopped_early": true,
+    "history": [
+      {
+        "epoch": 1,
+        "validation_accuracy_pct": 78.6036036036036
+      },
+      {
+        "epoch": 2,
+        "validation_accuracy_pct": 90.05255255255256
+      },
+      {
+        "epoch": 3,
+        "validation_accuracy_pct": 92.83033033033033
+      },
+      {
+        "epoch": 4,
+        "validation_accuracy_pct": 94.29429429429429
+      },
+      {
+        "epoch": 5,
+        "validation_accuracy_pct": 95.87087087087087
+      },
+      {
+        "epoch": 6,
+        "validation_accuracy_pct": 95.7957957957958
+      },
+      {
+        "epoch": 7,
+        "validation_accuracy_pct": 96.43393393393393
+      },
+      {
+        "epoch": 8,
+        "validation_accuracy_pct": 96.54654654654655
+      },
+      {
+        "epoch": 9,
+        "validation_accuracy_pct": 97.5975975975976
+      },
+      {
+        "epoch": 10,
+        "validation_accuracy_pct": 97.48498498498499
+      },
+      {
+        "epoch": 11,
+        "validation_accuracy_pct": 97.37237237237237
+      },
+      {
+        "epoch": 12,
+        "validation_accuracy_pct": 97.89789789789789
+      },
+      {
+        "epoch": 13,
+        "validation_accuracy_pct": 98.23573573573573
+      },
+      {
+        "epoch": 14,
+        "validation_accuracy_pct": 98.04804804804805
+      },
+      {
+        "epoch": 15,
+        "validation_accuracy_pct": 98.34834834834835
+      },
+      {
+        "epoch": 16,
+        "validation_accuracy_pct": 98.64864864864865
+      },
+      {
+        "epoch": 17,
+        "validation_accuracy_pct": 98.46096096096096
+      },
+      {
+        "epoch": 18,
+        "validation_accuracy_pct": 97.7102102102102
+      },
+      {
+        "epoch": 19,
+        "validation_accuracy_pct": 97.86036036036036
+      },
+      {
+        "epoch": 20,
+        "validation_accuracy_pct": 98.61111111111111
+      },
+      {
+        "epoch": 21,
+        "validation_accuracy_pct": 98.68618618618619
+      },
+      {
+        "epoch": 22,
+        "validation_accuracy_pct": 97.74774774774775
+      },
+      {
+        "epoch": 23,
+        "validation_accuracy_pct": 98.76126126126127
+      },
+      {
+        "epoch": 24,
+        "validation_accuracy_pct": 99.06156156156156
+      },
+      {
+        "epoch": 25,
+        "validation_accuracy_pct": 98.91141141141141
+      },
+      {
+        "epoch": 26,
+        "validation_accuracy_pct": 98.94894894894895
+      },
+      {
+        "epoch": 27,
+        "validation_accuracy_pct": 98.94894894894895
+      },
+      {
+        "epoch": 28,
+        "validation_accuracy_pct": 98.83633633633633
+      },
+      {
+        "epoch": 29,
+        "validation_accuracy_pct": 99.09909909909909
+      },
+      {
+        "epoch": 30,
+        "validation_accuracy_pct": 99.21171171171171
+      },
+      {
+        "epoch": 31,
+        "validation_accuracy_pct": 99.17417417417417
+      },
+      {
+        "epoch": 32,
+        "validation_accuracy_pct": 99.02402402402403
+      },
+      {
+        "epoch": 33,
+        "validation_accuracy_pct": 99.06156156156156
+      },
+      {
+        "epoch": 34,
+        "validation_accuracy_pct": 98.91141141141141
+      },
+      {
+        "epoch": 35,
+        "validation_accuracy_pct": 99.09909909909909
+      }
+    ]
+  },
+  "training_seconds": 616.6058542939136,
+  "checkpoint": "resnet18.pt",
+  "test_accuracy_pct": 90.21377672209026,
+  "checkpoint_sha256": "a24e7e60ef830a40d095e11295435c608768a4fc4e2f1ff40321bd44de72b1b6",
+  "source_run": "outputs/sweeps/finetune-gtsrb-20261202-142956-y4a3spcj/0004"
+}
