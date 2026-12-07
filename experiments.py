@@ -41,7 +41,8 @@ PRESET_NAMES = {
     "28": "mobilenet-smoke",
     "29": "efficientnet-smoke",
 }
-EXTRA_PRESETS = ("paper", "class-counts", "smoke", "smoke-all", "smoke-gtsrb", "finetune-gtsrb")
+EXTRA_PRESETS = ("paper", "class-counts", "smoke", "smoke-all", "smoke-gtsrb", "finetune-gtsrb",
+                 "finetune-cifar100", "cifar100-similar", "cifar100-distinct")
 SMOKE_CONFIG = {
     "dataset": "synthetic", "selected_classes": [1, 3], "num_pruning_samples": 2,
     "training.use_pretrained_model": False, "training.retrain_after_pruning": False,
@@ -104,11 +105,29 @@ def smoke_matrix(*, dataset="synthetic"):
     return runs, skipped
 
 
+def cifar100_matrix(subset):
+    """Use the supported model/method matrix with the standard evaluation path."""
+    if subset not in {"similar", "distinct"}:
+        raise ValueError("Choose the similar or distinct CIFAR-100 subset.")
+    combinations, skipped = smoke_matrix()
+    base = {
+        "dataset": "cifar100", "dataset.download": True, "dataset.class_subset": subset,
+        "selected_classes": None, "training.use_pretrained_model": True, "training.train": False,
+        "training.retrain_after_pruning": True, "training.retrain_epochs": 5,
+        "training.batch_size_train": 16, "training.batch_size_test": 16, "pruning.batch_size": 16,
+        "pruning.pruning_ratio": [0, .25, .5, .75, .9], "replace_last_layer": True,
+    }
+    runs = [{**base, **{key: value for key, value in combination.items()
+                       if key in {"model", "pruning", "pruning.attribution", "pruning.variant"}}}
+            for combination in combinations]
+    return runs, skipped
+
+
 def preset(name, retrain_control=False):
-    if name == "finetune-gtsrb":
+    if name in {"finetune-gtsrb", "finetune-cifar100"}:
         config_dir = Path(__file__).with_name("config")
         for path in sorted((config_dir / "model").glob("*.yaml")):
-            yield {"model": path.stem}
+            yield {"model": path.stem, "dataset": name.removeprefix("finetune-")}
         return
 
     for method in RATIOS:
@@ -214,11 +233,13 @@ def main():
             runs = list(grid_runs({}, parse_grid(args.grid)))
         elif name in {"smoke-all", "smoke-gtsrb"}:
             runs, skipped = smoke_matrix(dataset="gtsrb" if name == "smoke-gtsrb" else "synthetic")
+        elif name in {"cifar100-similar", "cifar100-distinct"}:
+            runs, skipped = cifar100_matrix(name.removeprefix("cifar100-"))
         else:
             runs = list(preset(name, args.retrain_control))
     except ValueError as exc:
         parser.error(str(exc))
-    finetuning = name == "finetune-gtsrb" and not args.grid
+    finetuning = name in {"finetune-gtsrb", "finetune-cifar100"} and not args.grid
     entrypoint = Path(__file__).with_name("finetune.py" if finetuning else "main.py").resolve()
     prefix = f"{'grid' if args.grid else name}-{datetime.now():%Y%m%d-%H%M%S}-"
     destination = (args.output or Path("outputs") / "sweeps").absolute()

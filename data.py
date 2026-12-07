@@ -15,6 +15,8 @@ from models import IMAGENETTE_ROWS
 NORMALIZATION = {
     "imagenet": ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
     "cifar10": ((0.4940607, 0.4850613, 0.45037037), (0.20085774, 0.19870903, 0.20153421)),
+    # Keep ImageNet normalization when transferring the pretrained backbones.
+    "cifar100": ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
     "gtsrb": ((0.3403, 0.3121, 0.3214), (0.2724, 0.2608, 0.2669)),
 }
 
@@ -52,6 +54,14 @@ def class_ids(cfg):
 
 
 def selected_classes(cfg):
+    subset = cfg.dataset.get("class_subset")
+    if subset is not None:
+        if cfg.selected_classes is not None:
+            raise ValueError("Set either selected_classes or dataset.class_subset, not both.")
+        subsets = cfg.dataset.get("subsets", {})
+        if subset not in subsets:
+            raise ValueError(f"Unknown class subset {subset!r} for {cfg.dataset.name}; choose from {list(subsets)}.")
+        return list(subsets[subset])
     if cfg.selected_classes is not None:
         return list(cfg.selected_classes)
     if cfg.dataset.name == "imagenet":
@@ -79,7 +89,8 @@ def load_datasets(cfg, size):
     mean, std = NORMALIZATION["imagenet" if name == "imagenette" else name]
     normalize = [transforms.ToTensor(), transforms.Normalize(mean, std)]
     evaluation = transforms.Compose([transforms.Resize((size, size)), *normalize])
-    augment = [transforms.RandomResizedCrop(size)]
+    augment = ([transforms.RandomCrop(32, padding=4), transforms.Resize((size, size))]
+               if name == "cifar100" else [transforms.RandomResizedCrop(size)])
     if name != "gtsrb":
         augment.append(transforms.RandomHorizontalFlip())
     training = transforms.Compose([*augment, *normalize]) if cfg.training.use_data_augmentation else evaluation
@@ -93,9 +104,10 @@ def load_datasets(cfg, size):
         if cfg.training.use_pretrained_model and not cfg.model.pretrained_weights_path and len(train.classes) != 1000:
             raise ValueError("ImageNet pretrained weights require all 1000 ImageNet class directories.")
         return train, test, train.targets, test.targets
-    if name == "cifar10":
-        train = datasets.CIFAR10(root, train=True, transform=training, download=download)
-        test = datasets.CIFAR10(root, train=False, transform=evaluation, download=download)
+    if name in {"cifar10", "cifar100"}:
+        factory = datasets.CIFAR100 if name == "cifar100" else datasets.CIFAR10
+        train = factory(root, train=True, transform=training, download=download)
+        test = factory(root, train=False, transform=evaluation, download=download)
         return train, test, train.targets, test.targets
     if name == "imagenette":
         # torchvision's download raises when the extracted archive already exists.

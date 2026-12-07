@@ -12,7 +12,9 @@ from .structure import mlp_blocks
 
 
 def activation_source(model, name, layer):
-    """Match a convolution to its BatchNorm, when present."""
+    """Use a CNN's BatchNorm when present, or a ViT MLP's GELU."""
+    if isinstance(model, VisionTransformer):
+        return mlp_blocks(model)[name][1]
     parent_name, _, key = name.rpartition(".")
     parent = model.get_submodule(parent_name)
     if key.isdigit():
@@ -75,10 +77,20 @@ def ocap_plans(model, layers, loader, ratios, device, cfg):
 
 
 def attribution_scores(model, layers, loader, device, method, class_rows=None):
-    """Collect all layers in one pass over the calibration loader."""
+    """Score CNN channels or ViT MLP features in one calibration pass.
+
+    CNN tensors are [batch, channels, height, width]; ViT tensors are
+    [batch, tokens, features]. Reduce spatial positions/tokens, never features.
+    APoZ follows TorchPruner's positive-activation convention, including GELU.
+    """
     scores = {}
     row_index = torch.tensor(class_rows, device=device) if class_rows is not None else None
     needs_gradient = method in ("taylor", "sensitivity")
+    feature_axis = -1 if isinstance(model, VisionTransformer) else 1
+
+    def features(tensor):
+        tensor = tensor.movedim(feature_axis, 1)
+        return tensor.flatten(2) if tensor.ndim > 2 else tensor.unsqueeze(-1)
 
     def accumulate(name, values):
         total = values.detach().sum(0)
@@ -86,14 +98,14 @@ def attribution_scores(model, layers, loader, device, method, class_rows=None):
 
     def capture(name, _module, _inputs, output):
         if method == "apoz":
-            accumulate(name, (output > 0).flatten(2).float().mean(-1))
+            accumulate(name, (features(output) > 0).float().mean(-1))
         elif method == "cap":
-            accumulate(name, output.abs().flatten(2).sum(-1))
+            accumulate(name, features(output).abs().sum(-1))
         elif method == "sensitivity":
-            output.register_hook(lambda grad: accumulate(name, grad.abs().flatten(2).sum(-1)))
+            output.register_hook(lambda grad: accumulate(name, features(grad).abs().sum(-1)))
         else:
-            activation = output.detach().clone()
-            output.register_hook(lambda grad: accumulate(name, (grad * activation).flatten(2).sum(-1).abs()))
+            activation = features(output).detach().clone()
+            output.register_hook(lambda grad: accumulate(name, (features(grad) * activation).sum(-1).abs()))
 
     with ExitStack() as stack, torch.set_grad_enabled(needs_gradient):
         for name, layer in layers.items():

@@ -49,18 +49,22 @@ python main.py dataset=imagenet dataset.root=/path/to/imagenet \
   'selected_classes=[724,628,484,576,625,814,472,780,554,871]'
 ```
 
-For a local checkpoint, set `model.pretrained_weights_path=/path/to/weights.pth`. It must have the full dataset-specific head and can be either a state dict or a dictionary with a `state_dict` key. Explicit paths take precedence over automatic checkpoint selection, including when `training.use_pretrained_model=false`. On GTSRB, `training.use_pretrained_model=true` loads `checkpoints/gtsrb/<model>.pt`. A missing checkpoint raises an error. On CIFAR-10, the flag initializes ImageNet features and a new classifier; set `training.train=true` to fit them before pruning. Imagenette can initialize a ten-output head directly from the matching ImageNet rows. Use `finetune.py` to prepare new GTSRB baselines from ImageNet.
+For a local checkpoint, set `model.pretrained_weights_path=/path/to/weights.pth`. It must have the full dataset-specific head and can be either a state dict or a dictionary with a `state_dict` key. Explicit paths take precedence over automatic checkpoint selection, including when `training.use_pretrained_model=false`. On GTSRB and CIFAR-100, `training.use_pretrained_model=true` loads `checkpoints/<dataset>/<model>.pt`. A missing checkpoint raises an error. On CIFAR-10, the flag initializes ImageNet features and a new classifier; set `training.train=true` to fit them before pruning. Imagenette can initialize a ten-output head directly from the matching ImageNet rows. Use `finetune.py` to prepare new GTSRB or CIFAR-100 baselines from ImageNet.
 
 | Component | Available values |
 |---|---|
-| Datasets | `imagenet`, `imagenette`, `cifar10`, `gtsrb`, `synthetic` |
+| Datasets | `imagenet`, `imagenette`, `cifar10`, `cifar100`, `gtsrb`, `synthetic` |
 | Models | `vgg16`, `resnet18`, `resnet50`, `resnet152`, `mobilenetv2`, `efficientnet_b0`, `vit_b_16` |
 | Structured methods | `ln_structured`, `torchpruner` (Taylor, APoZ or sensitivity), `lrp` (Yeom et al.), `lrp_opt` (Hatefi et al.), `ocap`, `catro`, `random`, `cap` |
 | Unstructured methods | `unstructured_magnitude`, `unstructured_random`, `unstructured_gradient`, `unstructured_taylor` |
 
-Structured ViT pruning supports Ln-norm, OCAP and LRP-opt on the MLP hidden dimension. Both LRP variants support VGG-16 and the three ResNets. Select Hatefi et al.'s strategy with `pruning=lrp_opt`. CATRO requires at least two classes. Structured pruning preserves residual outputs in ResNet and uses internal expansion channels on MobileNetV2 and EfficientNet-B0.
+Structured ViT pruning supports Ln-norm, OCAP, LRP-opt, random, and TorchPruner's Taylor, APoZ and sensitivity scores on the MLP hidden dimension. Taylor sums activation times loss gradient over tokens before taking the absolute value per image. Sensitivity sums absolute activation gradients over tokens. Both score the first MLP linear layer, while APoZ measures positive activation frequency after its GELU. All tokens, including the class token, contribute. Scores for the three TorchPruner criteria are L2-normalized per layer and ranked globally; `random` uses seeded scores and defaults to per-layer budgets. Removal physically slices the first linear layer's output neurons and the second linear layer's matching inputs, preserving attention and embedding widths. The smoke presets automatically include these four ViT combinations.
 
-Dataset roots default to `data/<dataset>`. CIFAR-10, Imagenette and GTSRB can download via `dataset.download=true`. Class IDs follow each dataset's label order. `dataset.use_imagenet_labels=true` on Imagenette uses ImageNet IDs and a 1,000-output base head. When omitted, `selected_classes` defaults to `[10,20,30]` on ImageNet and all dataset classes elsewhere.
+APoZ preserves the [TorchPruner implementation's positive-activation convention](https://github.com/marcoancona/TorchPruner/blob/65f6e3a377b68783765aa473bcbab874dce18e5c/torchpruner/attributions/methods/apoz.py). On GELU this is a positive-frequency score, not a literal measurement of exact zeros. These are explicit ViT adaptations of the CNN criteria, rather than a reproduction of a published ViT-specific APoZ/Taylor/sensitivity experiment.
+
+Both LRP variants support VGG-16 and the three ResNets. Select Hatefi et al.'s strategy with `pruning=lrp_opt`. CATRO requires at least two classes. Structured pruning preserves residual outputs in ResNet and uses internal expansion channels on MobileNetV2 and EfficientNet-B0.
+
+Dataset roots default to `data/<dataset>`. CIFAR-10, CIFAR-100, Imagenette and GTSRB can download via `dataset.download=true`. Class IDs follow each dataset's label order. `dataset.use_imagenet_labels=true` on Imagenette uses ImageNet IDs and a 1,000-output base head. When omitted, `selected_classes` defaults to `[10,20,30]` on ImageNet and all dataset classes elsewhere, unless a named `dataset.class_subset` is selected on CIFAR-100.
 
 `num_pruning_samples` sets the calibration cap per class. The default is 10 for LRP-opt, 25 for OCAP and CATRO, and 500 for the other data-based methods. A seeded stratified split reserves validation images before choosing calibration data. Set `dataset.subsample_size_per_class` or `dataset.subsample_ratio` to reduce the dataset before splitting. `pruning.batch_size` controls calibration batching independently of training. Calibration and validation use deterministic transforms.
 
@@ -111,6 +115,52 @@ Use the registered checkpoint for each model in the GTSRB smoke matrix:
 python experiments.py --experiment smoke-gtsrb --execute --fail-fast \
   --set device=cuda --set training.use_pretrained_model=true
 ```
+
+## CIFAR-100 checkpoints and class subsets
+
+Prepare all seven 100-class baseline checkpoints from their configured ImageNet weights:
+
+```bash
+# Preview the seven training commands.
+python experiments.py --experiment finetune-cifar100 --set device=cuda
+# Run baseline training once per model.
+python experiments.py --experiment finetune-cifar100 --execute --fail-fast --set device=cuda
+```
+
+This uses `finetune.py` with the same baseline defaults as GTSRB: all layers trainable, AdamW at `1e-4`, batch size 16, no epoch limit, patience 5, and the best validation epoch saved to `best.pt` on every improvement. All 100 classes are used; selecting a named subset during baseline preparation raises an error. Each class contributes 450 training and 50 validation images under the default 10% split; the official 10,000-image test set is evaluated only after restoring the best epoch. CIFAR-100 and missing ImageNet weights download automatically. For one model, run `python finetune.py dataset=cifar100 model=resnet18 device=cuda`.
+
+The sweep is saved under `outputs/sweeps/finetune-cifar100-<timestamp>-<id>/`. After training, import its checkpoints using the actual sweep path printed by the launcher:
+
+```bash
+python checkpoints.py outputs/sweeps/finetune-cifar100-<timestamp>-<id>
+```
+
+Weights and metadata are copied into `checkpoints/cifar100/<model>.pt` and `<model>.json`. Subsequent pruning experiments load these automatically with `training.use_pretrained_model=true`. Baseline preparation continues to start from ImageNet even when imported CIFAR-100 checkpoints exist.
+
+CIFAR-100 uses its standard fine-label IDs. Two fixed, disjoint, ten-class subsets are defined in [config/dataset/cifar100.yaml](config/dataset/cifar100.yaml), using the [official superclass hierarchy](https://www.cs.toronto.edu/~kriz/cifar.html):
+
+| Subset | Fine-label IDs | Classes and rationale |
+|---|---|---|
+| `similar` | `[3,42,43,88,97,34,63,64,66,75]` | Bear, leopard, lion, tiger, wolf; fox, porcupine, possum, raccoon, skunk. All five members of the large-carnivore and medium-sized-mammal superclasses. |
+| `distinct` | `[0,1,8,9,23,39,54,68,94,99]` | Apple, aquarium fish, bicycle, bottle, cloud, keyboard, orchid, road, wardrobe, worm. One member from each of ten different superclasses. |
+
+These are reproducible semantic groupings, not an empirically measured ranking of visual similarity. Both subsets have equal per-class sample counts. Select them with `dataset.class_subset=similar` or `dataset.class_subset=distinct`; leave it null for all 100 classes. To provide explicit `selected_classes`, leave `dataset.class_subset=null` so the two selectors cannot conflict.
+
+After preparing checkpoints, run a single model/method or the full implemented model/method matrix:
+
+```bash
+python main.py dataset=cifar100 dataset.class_subset=similar \
+  model=resnet18 pruning=ln_structured device=cuda \
+  'pruning.pruning_ratio=[0,0.25,0.5,0.75,0.9]' \
+  training.retrain_epochs=5 training.batch_size_train=16 training.batch_size_test=16
+
+python experiments.py --experiment cifar100-similar --execute --fail-fast --set device=cuda
+python experiments.py --experiment cifar100-distinct --execute --fail-fast --set device=cuda
+```
+
+The two matrix presets each run 98 implemented model/strategy combinations, record seven unavailable combinations in `skipped.json`, use ratios `[0,0.25,0.5,0.75,0.9]`, batch size 16, and up to five epochs of retraining per ratio. They use the normal evaluation path with a classifier narrowed to the ten selected classes, matching the ImageNet subset protocol. The zero-ratio control isolates the effect of classifier narrowing and subsequent retraining. Override shared settings with `--set`; omit `--execute` to preview.
+
+CNNs default to 32x32 inputs and ViT-B/16 to 224x224. Training uses a native 32-pixel random crop with four-pixel padding, resizing to the model's input size, and a random horizontal flip. Validation/calibration/test transforms are deterministic. ImageNet mean/std normalization is used consistently for baseline training and pruning. Use `--set dataset.image_size=224` during fine-tuning to train every model at 224x224 instead. Imported metadata retains that size and rejects conflicting sizes when loading. Pass `--set dataset.root=/path/to/cifar100 --set dataset.download=false` to use an existing dataset.
 
 ## Launch experiments
 

@@ -1,0 +1,11 @@
+name: cifar100
+num_classes: 100
+class_subset: null
+# Standard CIFAR-100 fine-label IDs. Groups follow the official coarse labels.
+subsets:
+  # Large carnivores: bear, leopard, lion, tiger, wolf.
+  # Medium-sized mammals: fox, porcupine, possum, raccoon, skunk.
+  similar: [3, 42, 43, 88, 97, 34, 63, 64, 66, 75]
+  # Ten different superclasses: apple, aquarium_fish, bicycle, bottle, cloud,
+  # keyboard, orchid, road, wardrobe, worm.
+  distinct: [0, 1, 8, 9, 23, 39, 54, 68, 94, 99]

@@ -30,7 +30,7 @@ pruning:
 
 training:
   train: false
-  # GTSRB experiments load checkpoints/gtsrb/<model>.pt; finetune.py starts from ImageNet.
+  # GTSRB/CIFAR-100 load checkpoints/<dataset>/<model>.pt; finetune.py starts from ImageNet.
   use_pretrained_model: true
   use_data_augmentation: true
   retrain_after_pruning: true

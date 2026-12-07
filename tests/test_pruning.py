@@ -1,4 +1,5 @@
 import itertools
+from types import SimpleNamespace
 import unittest
 
 import torch
@@ -7,13 +8,14 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader, TensorDataset
 from torchvision.models.vision_transformer import VisionTransformer
 
-from pruning import channel_plan
-from pruning.activation import attribution_scores, ocap_plans, ocap_votes
+from pruning import channel_plan, method_incompatibility, prune_variants
+from pruning.activation import activation_source, attribution_scores, ocap_plans, ocap_votes
 from pruning.catro import scatter_diagonals, trace_ratio_indices
 from pruning.lrp import conv_relevance, lrp_scores
 from pruning.lrp_opt import attention_values, linear_relevance, lrp_opt_scores
 from pruning.structure import apply_plan, eligible_layers
 from pruning.unstructured import WeightMask, global_masks
+from training import fit
 
 
 class PruningTests(unittest.TestCase):
@@ -163,6 +165,105 @@ class PruningTests(unittest.TestCase):
         apply_plan(model, plan, images[:1])
         self.assertLess(sum(parameter.numel() for parameter in model.parameters()), original_params)
         self.assertEqual(model(images).shape, (3, 3))
+
+    def test_vit_attributions_match_per_example_token_reductions(self):
+        torch.manual_seed(17)
+        model = VisionTransformer(image_size=16, patch_size=8, num_layers=2, num_heads=2,
+                                  hidden_dim=8, mlp_dim=16, num_classes=3).eval()
+        with torch.no_grad():
+            model.heads.head.weight.normal_(std=0.1)
+        layers = eligible_layers(model, 0)
+        images = torch.randn(3, 3, 16, 16)
+        labels = torch.tensor([2, 0, 1])
+        for metric in ("taylor", "sensitivity", "apoz"):
+            sources = ({name: activation_source(model, name, layer) for name, layer in layers.items()}
+                       if metric == "apoz" else layers)
+            expected = {name: torch.zeros(16) for name in layers}
+            captured = {}
+            handles = [layer.register_forward_hook(
+                lambda _module, _inputs, output, name=name: captured.__setitem__(name, output))
+                for name, layer in sources.items()]
+            try:
+                for image, label in zip(images, labels):
+                    logits = model(image[None])
+                    if metric == "apoz":
+                        for name, values in captured.items():
+                            # TorchPruner's positive-activation rate, including
+                            # both class and patch tokens after the actual GELU.
+                            expected[name] += (values > 0).float().mean(dim=1)[0]
+                    else:
+                        gradients = torch.autograd.grad(F.cross_entropy(logits, label[None]),
+                                                        tuple(captured.values()))
+                        for (name, values), gradient in zip(captured.items(), gradients):
+                            contribution = ((values * gradient).sum(dim=1).abs() if metric == "taylor"
+                                            else gradient.abs().sum(dim=1))
+                            expected[name] += contribution[0].detach()
+            finally:
+                for handle in handles:
+                    handle.remove()
+            for batch_size in (1, 2, 3):
+                with self.subTest(metric=metric, batch_size=batch_size):
+                    loader = DataLoader(TensorDataset(images, labels), batch_size=batch_size)
+                    actual = attribution_scores(model, sources, loader, torch.device("cpu"), metric)
+                    for name in layers:
+                        self.assertEqual(actual[name].shape, (16,))
+                        torch.testing.assert_close(actual[name], expected[name], atol=1e-6, rtol=1e-5)
+                    self.assertTrue(all(parameter.grad is None for parameter in model.parameters()))
+                    self.assertTrue(all(not layer._forward_hooks for layer in sources.values()))
+
+    def test_vit_four_strategies_remove_neurons_and_retrain_at_all_requested_ratios(self):
+        torch.manual_seed(19)
+        model = VisionTransformer(image_size=16, patch_size=8, num_layers=2, num_heads=2,
+                                  hidden_dim=8, mlp_dim=16, num_classes=3).eval()
+        with torch.no_grad():
+            model.heads.head.weight.normal_(std=0.1)
+        images, labels = torch.randn(3, 3, 16, 16), torch.tensor([2, 0, 1])
+        loader = DataLoader(TensorDataset(images, labels), batch_size=2)
+        device = torch.device("cpu")
+        ratios = [.25, .5, .75, .9]
+        training = SimpleNamespace(epochs=1, patience=5, lr=.001, weight_decay=0., optimizer="adamw")
+        original_params = sum(parameter.numel() for parameter in model.parameters())
+        for metric in ("random", "taylor", "apoz", "sensitivity"):
+            method = "random" if metric == "random" else "torchpruner"
+            cfg = SimpleNamespace(model=SimpleNamespace(name="vit_b_16", skip_first_layers=1), seed=42,
+                                  replace_last_layer=False)
+            # Use OmegaConf for the same attribute/.get API as the CLI.
+            from omegaconf import OmegaConf
+            cfg.pruning = OmegaConf.create({"name": method, "attribution": metric,
+                                           "use_original_labels": True})
+            self.assertIsNone(method_incompatibility("vit_b_16", method))
+            plans = []
+            variants = prune_variants(model, cfg, ratios, loader, images[:1], device, [0, 1, 2])
+            for ratio, (pruned, plan, _, *_timing) in zip(ratios, variants):
+                with self.subTest(metric=metric, ratio=ratio):
+                    plans.append(plan)
+                    self.assertEqual(sum(map(len, plan.values())), int(16 * ratio))
+                    self.assertEqual(pruned.encoder.layers[0].mlp[0].out_features, 16)
+                    self.assertEqual(pruned.encoder.layers[1].mlp[0].out_features, 16 - int(16 * ratio))
+                    self.assertEqual(pruned.encoder.layers[1].mlp[3].in_features, 16 - int(16 * ratio))
+                    self.assertEqual(pruned.encoder.layers[1].self_attention.embed_dim, 8)
+                    self.assertLess(sum(parameter.numel() for parameter in pruned.parameters()), original_params)
+                    result = fit(pruned, loader, loader, device, training)
+                    self.assertEqual(result["epochs_completed"], 1)
+                    output = pruned(images)
+                    self.assertEqual(output.shape, (3, 3))
+                    self.assertTrue(torch.isfinite(output).all())
+            if metric == "random":
+                repeat = prune_variants(model, cfg, ratios, None, images[:1], device, [0, 1, 2])
+                self.assertEqual([plan for _, plan, *_ in repeat], plans)
+        self.assertEqual(sum(parameter.numel() for parameter in model.parameters()), original_params)
+        self.assertTrue(all(layer.mlp[0].out_features == 16 for layer in model.encoder.layers))
+
+    def test_vit_new_strategies_are_in_smoke_matrix(self):
+        from experiments import smoke_matrix
+
+        runs, skipped = smoke_matrix(dataset="gtsrb")
+        vit = {(run["pruning"], run.get("pruning.attribution", "taylor"))
+               for run in runs if run["model"] == "vit_b_16"}
+        self.assertTrue({("random", "taylor"), ("torchpruner", "taylor"),
+                         ("torchpruner", "apoz"), ("torchpruner", "sensitivity")} <= vit)
+        self.assertEqual({run["pruning"] for run in skipped if run["model"] == "vit_b_16"},
+                         {"cap", "catro", "lrp"})
 
 
 class Flatten(nn.Module):

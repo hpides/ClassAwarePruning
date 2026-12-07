@@ -14,14 +14,15 @@ from .structure import apply_plan, cut_conv, dependency_graph, eligible_layers
 from .unstructured import WeightMask, global_masks, weight_scores
 
 DATA_FREE = {"ln_structured", "random", "unstructured_magnitude", "unstructured_random"}
-VIT_STRUCTURED = {"ln_structured", "lrp_opt", "ocap"}
+VIT_STRUCTURED = {"ln_structured", "lrp_opt", "ocap", "random", "torchpruner"}
 MOBILE_MODELS = {"mobilenetv2", "efficientnet_b0"}
 LRP_MODELS = {"vgg16", "resnet18", "resnet50", "resnet152"}
 
 
 def method_incompatibility(model, method):
     if model == "vit_b_16" and method not in VIT_STRUCTURED and not method.startswith("unstructured_"):
-        return f"{method} is unavailable for ViT. Use OCAP, Ln-norm, LRP-opt or an unstructured method."
+        return (f"{method} is unavailable for ViT. Use OCAP, Ln-norm, LRP-opt, random, "
+                "TorchPruner (Taylor/APoZ/sensitivity) or an unstructured method.")
     if method == "lrp" and model not in LRP_MODELS:
         return "LRP supports VGG-16 and the configured ResNets."
     if method == "lrp_opt" and model not in LRP_MODELS | {"vit_b_16"}:
@@ -147,7 +148,7 @@ def prune_variants(base, cfg, ratios, loader, example, device, classes):
                       for name, layer in layers.items()}
         elif method == "random":
             generator = torch.Generator().manual_seed(cfg.seed)
-            scores = {name: torch.rand(layer.out_channels, generator=generator) for name, layer in layers.items()}
+            scores = {name: torch.rand(layer.weight.shape[0], generator=generator) for name, layer in layers.items()}
     synchronize(device)
     shared_time = perf_counter() - start if any(ratios) else 0.0
 

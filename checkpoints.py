@@ -74,13 +74,13 @@ def resolve_pretrained_checkpoint(cfg):
         if not path.is_file():
             raise FileNotFoundError(f"Checkpoint not found: {path}")
         return path
-    if not cfg.training.use_pretrained_model or cfg.dataset.name != "gtsrb":
+    if not cfg.training.use_pretrained_model or cfg.dataset.name not in {"gtsrb", "cifar100"}:
         return None
 
     path = CHECKPOINT_ROOT / cfg.dataset.name / f"{cfg.model.name}.pt"
     if not path.is_file():
         raise FileNotFoundError(
-            f"Pretrained GTSRB checkpoint not found: {path}. "
+            f"Pretrained {'GTSRB' if cfg.dataset.name == 'gtsrb' else 'CIFAR-100'} checkpoint not found: {path}. "
             "Import a fine-tuning sweep with checkpoints.py, set model.pretrained_weights_path explicitly, "
             "or use training.use_pretrained_model=false for random initialization. "
             "Use finetune.py to prepare a new baseline from ImageNet weights."

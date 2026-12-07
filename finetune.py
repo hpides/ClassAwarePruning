@@ -20,8 +20,9 @@ def run(cfg, output):
     if not cfg.training.train or not cfg.training.use_pretrained_model or cfg.model.pretrained_weights_path:
         raise ValueError("Baseline preparation requires training.train=true, training.use_pretrained_model=true "
                          "and model.pretrained_weights_path=null to start from ImageNet weights.")
-    if cfg.selected_classes is not None:
-        raise ValueError("Use selected_classes=null to prepare a baseline on all dataset classes.")
+    if cfg.selected_classes is not None or cfg.dataset.get("class_subset") is not None:
+        raise ValueError("Use selected_classes=null and dataset.class_subset=null (if present) "
+                         "to prepare a baseline on all dataset classes.")
     if not 0 < cfg.dataset.val_split < 1:
         raise ValueError("dataset.val_split must be between 0 and 1.")
     if min(cfg.training.batch_size_train, cfg.training.batch_size_test) < 1:
