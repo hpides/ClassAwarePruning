@@ -210,6 +210,8 @@ def main():
                         help="Apply a Hydra override to every run")
     parser.add_argument("--list", action="store_true", help="List available presets")
     parser.add_argument("--execute", action="store_true", help="Launch the runs. Default is a dry run.")
+    parser.add_argument("--exclude-pruning", action="append", default=[], metavar="METHOD",
+                        help="Exclude a pruning method from the sweep. Repeat for multiple methods.")
     parser.add_argument("--retrain-control", action="store_true", help="Enable retraining in the no-retraining preset")
     parser.add_argument("--output", type=Path, help="Parent directory for the sweep results")
     errors = parser.add_mutually_exclusive_group()
@@ -239,6 +241,15 @@ def main():
             runs = list(preset(name, args.retrain_control))
     except ValueError as exc:
         parser.error(str(exc))
+    excluded = set(args.exclude_pruning)
+    if excluded:
+        known = {case.get("pruning") for case in [*runs, *skipped]}
+        if excluded - known:
+            parser.error(f"Pruning methods not in this sweep: {', '.join(sorted(excluded - known))}")
+        runs = [case for case in runs if case.get("pruning") not in excluded]
+        skipped = [case for case in skipped if case.get("pruning") not in excluded]
+        if not runs:
+            parser.error("No runs remain after excluding pruning methods.")
     finetuning = name in {"finetune-gtsrb", "finetune-cifar100"} and not args.grid
     entrypoint = Path(__file__).with_name("finetune.py" if finetuning else "main.py").resolve()
     prefix = f"{'grid' if args.grid else name}-{datetime.now():%Y%m%d-%H%M%S}-"
