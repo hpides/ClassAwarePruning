@@ -142,7 +142,8 @@ class Cifar100Tests(unittest.TestCase):
             install_sweep(sweep, checkpoint_root)
             cfg = self.config(f"dataset.root={root}", "dataset.class_subset=similar", "device=cpu",
                               "training.retrain_after_pruning=false", "pruning=ln_structured",
-                              "pruning.pruning_ratio=0.25", "num_pruning_samples=1", "evaluation.count_flops=false",
+                              "pruning.pruning_ratio=0.25", f"pruning.mapping_path={Path(directory) / 'mapping.json'}",
+                              "num_pruning_samples=1", "evaluation.count_flops=false",
                               "evaluation.warmup_batches=0", "training.batch_size_test=10")
             output = Path(directory) / "pruned"
             output.mkdir()
@@ -150,6 +151,7 @@ class Cifar100Tests(unittest.TestCase):
                 self.assertEqual(resolve_pretrained_checkpoint(cfg), checkpoint_root / "cifar100" / "resnet18.pt")
                 result = prune(cfg, output)
             self.assertEqual(result["classes"], selected_classes(cfg))
+            self.assertLessEqual(abs(result["runs"][0]["achieved_pruning_fraction"] - 0.25), 0.03)
             self.assertLess(result["runs"][0]["model"]["parameters"], result["baseline"]["parameters"])
             for override in ("dataset.class_subset=similar", "dataset.class_subset=distinct"):
                 with self.assertRaisesRegex(ValueError, "all dataset classes"):

@@ -11,17 +11,20 @@ import torch
 from hydra.core.hydra_config import HydraConfig
 from omegaconf import ListConfig, OmegaConf
 
-from checkpoints import resolve_pretrained_checkpoint
+from checkpoints import resolve_pretrained_checkpoint, sha256
 from data import class_ids, make_loaders, model_num_classes, selected_classes
 from evaluation import evaluate, profile_model
 from models import build_model, classifier, select_classes
 from pruning import DATA_FREE, prune_variants, synchronize, validate_method
+from pruning.ratio_mapping import DEFAULT_PATH, MAX_ATTEMPTS, TOLERANCE, Mapping, context, initial_ratio, retry_ratio
 from pruning.structure import apply_plan
 from pruning.unstructured import WeightMask, global_masks, weight_scores, weights
 from training import fit
 
 
 def validate(cfg):
+    if cfg.pruning.ratio_mode not in {"target", "raw"}:
+        raise ValueError("pruning.ratio_mode must be target or raw.")
     value = cfg.pruning.pruning_ratio
     ratios = list(value) if isinstance(value, (list, tuple, ListConfig)) else [value]
     if not ratios or any(not isinstance(ratio, (int, float)) or isinstance(ratio, bool)
@@ -83,9 +86,73 @@ def verify_weight_mask(model, mask):
     return masked_weights
 
 
+def pruning_runs(cfg, base, ratios, data, example, device):
+    """Yield the accepted variant and report the requested, applied and measured ratios."""
+    arguments = (data.calibration, example, device, data.classes)
+    if cfg.pruning.ratio_mode == "raw" or not any(ratios):
+        for ratio, variant in zip(ratios, prune_variants(base, cfg, ratios, *arguments)):
+            yield {"requested_ratio": ratio, "input_ratio": ratio}, variant
+        return
+
+    baseline = sum(parameter.numel() for parameter in base.parameters())
+    checkpoint = cfg.model.pretrained_weights_path
+    digest = sha256(checkpoint) if checkpoint else None
+    config = OmegaConf.to_container(cfg, resolve=True)
+    config["dataset"]["image_size"] = data.image_size
+    key = context(config, data.classes, data.calibration_counts, baseline, digest)
+    mapping = Mapping(cfg.pruning.mapping_path or DEFAULT_PATH)
+    points = mapping.points(key)
+
+    for target in ratios:
+        ratio = initial_ratio(points, target)
+        measured = {}
+        calibration = selection = removal = 0.0
+        for _ in range(MAX_ATTEMPTS):
+            # Each retry starts from the original weights and keeps the full head for measurement.
+            candidate = prune_variants(base, cfg, [ratio], *arguments, narrow_head=False)
+            try:
+                model, plan, mask, calibrated, selected, cut = next(candidate)
+            finally:
+                candidate.close()
+            calibration += calibrated
+            selection += selected
+            removal += cut
+            removed = baseline - sum(parameter.numel() for parameter in model.parameters())
+            masked = verify_weight_mask(model, mask) if mask.keep else 0
+            achieved = (removed + masked) / baseline
+            measured[ratio] = achieved
+            print(f"Pruning target {target:.2%} | input {ratio:.4%} | measured {achieved:.2%}", flush=True)
+            if abs(achieved - target) <= TOLERANCE + 1e-12:
+                point = {"input_ratio": ratio, "target_fraction": target, "achieved_fraction": achieved,
+                         "removed_parameters": removed, "masked_weights": masked,
+                         "source": cfg.run_name or "direct run"}
+                with mapping.update() as table:
+                    mapping.merge(table, key, [point])
+                    points = mapping.curve(table, key)["points"]
+                if cfg.replace_last_layer:
+                    mask.select_classes(model, data.classes)
+                yield {
+                    "requested_ratio": target, "input_ratio": ratio,
+                    "achieved_pruning_fraction": achieved, "pruning_removed_parameters": removed,
+                    "pruning_masked_weights": masked, "pruning_attempts": len(measured),
+                }, (model, plan, mask, calibration, selection, removal)
+                del model, plan, mask
+                break
+
+            del model, plan, mask
+            next_ratio = retry_ratio(measured, target)
+            if next_ratio is None or len(measured) >= MAX_ATTEMPTS:
+                best = min(measured, key=lambda value: abs(measured[value] - target))
+                raise ValueError(
+                    f"Pruning target {target:.2%} was not reached within ±3 percentage points "
+                    f"after {len(measured)} attempts. Closest was {measured[best]:.2%} with input {best:.4%}."
+                )
+            ratio = next_ratio
+
+
 def smoke_test(cfg, output, base, ratios, data, example, device):
-    if cfg.replace_last_layer or any(ratio <= 0 for ratio in ratios):
-        raise ValueError("Pruning smoke tests require replace_last_layer=false and positive pruning ratios.")
+    if cfg.replace_last_layer or (cfg.pruning.ratio_mode == "raw" and any(ratio <= 0 for ratio in ratios)):
+        raise ValueError("Pruning smoke tests require replace_last_layer=false and positive ratios in raw mode.")
     _, head = classifier(base)
     # The randomly initialized torchvision ViT head is all zero. A nonzero
     # head gives supervised scoring methods a signal on synthetic inputs.
@@ -101,21 +168,25 @@ def smoke_test(cfg, output, base, ratios, data, example, device):
         "baseline": {"parameters": base_parameters},
         "runs": [],
     }
-    variants = prune_variants(base, cfg, ratios, data.calibration, example, device, data.classes)
+    variants = pruning_runs(cfg, base, ratios, data, example, device)
     unstructured = cfg.pruning.name.startswith("unstructured_")
     ocap_ab = cfg.pruning.name == "ocap" and cfg.pruning.variant == "ab"
     total_weights = sum(weight.numel() for weight in weights(base).values()) if unstructured else 0
-    for ratio, (model, plan, mask, _, _, _) in zip(ratios, variants):
+    for measurement, (model, plan, mask, _, _, _) in variants:
+        ratio = measurement["input_ratio"]
         parameters = sum(parameter.numel() for parameter in model.parameters())
         pruned_channels = sum(map(len, plan.values()))
         masked_weights = 0
         if unstructured:
             masked_weights = verify_weight_mask(model, mask)
-            if not masked_weights or masked_weights != int(ratio * total_weights) or parameters != base_parameters:
+            if (masked_weights != int(ratio * total_weights) or parameters != base_parameters
+                    or (cfg.pruning.ratio_mode == "raw" and not masked_weights)):
                 raise ValueError("Unstructured pruning must meet the mask budget and preserve parameter count.")
         else:
             removed_parameters = parameters < base_parameters
-            valid_noop = ocap_ab and pruned_channels == 0 and parameters == base_parameters
+            valid_noop = (ocap_ab or cfg.pruning.ratio_mode == "target") and (
+                pruned_channels == 0 and parameters == base_parameters
+            )
             if not valid_noop and (pruned_channels == 0 or not removed_parameters):
                 raise ValueError("Structured pruning must remove channels and reduce parameter count.")
 
@@ -125,7 +196,7 @@ def smoke_test(cfg, output, base, ratios, data, example, device):
             if logits.shape != (len(images), head.out_features) or not torch.isfinite(logits).all():
                 raise ValueError("The pruned model must produce finite logits with the expected shape.")
         row = {
-            "requested_ratio": ratio, "parameters": parameters, "masked_weights": masked_weights,
+            **measurement, "parameters": parameters, "masked_weights": masked_weights,
             "pruned_channels": pruned_channels, "output_shape": list(logits.shape),
         }
         if cfg.evaluation.retraining_smoke_test:
@@ -243,8 +314,9 @@ def run(cfg, output):
     }
 
     rows = None if cfg.replace_last_layer else torch.tensor(classes, device=device)
-    variants = prune_variants(base, cfg, ratios, data.calibration, example, device, classes)
-    for index, (ratio, variant) in enumerate(zip(ratios, variants), start=1):
+    variants = pruning_runs(cfg, base, ratios, data, example, device)
+    for index, (measurement, variant) in enumerate(variants, start=1):
+        ratio = measurement["requested_ratio"]
         model, plan, mask, calibration, selection, removal = variant
         immediate = test(model, cfg.replace_last_layer)
         model_stats = profile_model(model, example, cfg.evaluation.count_flops)
@@ -252,7 +324,7 @@ def run(cfg, output):
         counts = {name: p.numel() for name, p in current_weights.items()}
         original_channels = {name: base.get_submodule(name).weight.shape[0] for name in plan}
         row = {
-            "requested_ratio": ratio,
+            **measurement,
             "selection_seconds": calibration + selection,
             "shared_calibration_seconds": calibration,
             "removal_seconds": removal,

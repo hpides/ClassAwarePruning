@@ -63,7 +63,9 @@ def read_sweep(sweep):
                 raise ValueError(f"Invalid test metrics in {path}")
             points.append({
                 "run": entry["run"], "model": model, "method": method,
-                "requested_ratio": result["requested_ratio"], "baseline_parameters": baseline,
+                "requested_ratio": result["requested_ratio"],
+                "input_ratio": result.get("input_ratio", result["requested_ratio"]),
+                "baseline_parameters": baseline,
                 "parameters": parameters, "removed_parameters": removed, "masked_weights": masked,
                 "physical_fraction": removed / baseline, "effective_fraction": (removed + masked) / baseline,
                 "test_accuracy_pct": accuracy, "sample_latency_ms": latency,

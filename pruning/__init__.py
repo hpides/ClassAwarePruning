@@ -109,7 +109,7 @@ def synchronize(device):
         torch.mps.synchronize()
 
 
-def prune_variants(base, cfg, ratios, loader, example, device, classes):
+def prune_variants(base, cfg, ratios, loader, example, device, classes, *, narrow_head=True):
     """Yield independently pruned copies and reuse scores across compatible ratios."""
     method = cfg.pruning.name
     unstructured = method.startswith("unstructured_")
@@ -173,7 +173,7 @@ def prune_variants(base, cfg, ratios, loader, example, device, classes):
             select_seconds = perf_counter() - start_scores
             apply_plan(model, plan, example)
 
-        if cfg.replace_last_layer:
+        if narrow_head and cfg.replace_last_layer:
             mask.select_classes(model, classes)
         mask.to(device).apply(model)
         synchronize(device)

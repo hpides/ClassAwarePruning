@@ -9,3 +9,4 @@ build/
 *.egg-info/
 /checkpoints/**/*.pt
 /checkpoints/**/*.tmp
+/config/pruning_mapping.json.lock

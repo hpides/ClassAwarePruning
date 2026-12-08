@@ -46,6 +46,7 @@ EXTRA_PRESETS = ("paper", "class-counts", "smoke", "smoke-all", "smoke-gtsrb", "
 SMOKE_CONFIG = {
     "dataset": "synthetic", "selected_classes": [1, 3], "num_pruning_samples": 2,
     "training.use_pretrained_model": False, "training.retrain_after_pruning": False,
+    "pruning.ratio_mode": "raw",
     "training.batch_size_test": 2, "pruning.batch_size": 2, "pruning.pruning_ratio": 0.25,
 }
 

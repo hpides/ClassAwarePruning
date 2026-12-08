@@ -27,6 +27,8 @@ dataset:
 pruning:
   batch_size: 16
   use_original_labels: true
+  ratio_mode: target
+  mapping_path: null
 
 training:
   train: false

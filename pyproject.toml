@@ -28,4 +28,4 @@ packages = ["config", "pruning"]
 py-modules = ["checkpoints", "data", "evaluation", "experiments", "finetune", "main", "models", "training"]
 
 [tool.setuptools.package-data]
-config = ["*.yaml", "*/*.yaml"]
+config = ["*.yaml", "*.json", "*/*.yaml"]
