@@ -38,6 +38,7 @@ def context(config, classes, calibration_counts, baseline, checkpoint_digest):
         and checkpoint_digest is None and not training["use_pretrained_model"]
         and (config["evaluation"]["pruning_smoke_test"] or config["evaluation"]["retraining_smoke_test"]),
         "baseline_parameters": baseline,
+        **({"narrowed_head": True} if config["replace_last_layer"] else {}),
         "pruning": pruning,
     }
 
@@ -145,8 +146,8 @@ def import_sweep(sweep, mapping):
             path = sweep / f"{entry['run']:04d}" / "metrics.json"
             report = json.loads(path.read_text())
             config = report["config"]
-            if not config["evaluation"].get("pruning_curve") or config["replace_last_layer"]:
-                raise ValueError(f"Expected a raw pruning curve without classifier narrowing in {path}")
+            if not config["evaluation"].get("pruning_curve"):
+                raise ValueError(f"Expected a raw pruning curve in {path}")
             checkpoint = config["model"].get("pretrained_weights_path")
             digest = None
             if checkpoint:

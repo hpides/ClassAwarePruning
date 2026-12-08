@@ -198,14 +198,14 @@ python experiments.py --grid 'dataset=["synthetic"]' \
 
 ### Target an actual parameter reduction
 
-By default, `pruning.pruning_ratio` is a target fraction of the original model's parameters. For structured pruning it measures physical removal. For unstructured pruning it measures the fraction masked. Measurement happens before classifier narrowing. The launcher tries a value from the mapping, measures the result, and retries from the same base weights and calibration set. A result within three percentage points of the target advances to evaluation and any requested retraining. Search ends after at most 12 attempts and reports the closest measured result if it cannot meet the tolerance.
+By default, `pruning.pruning_ratio` is a target fraction of the original model's parameters. For structured pruning it measures physical removal. For unstructured pruning it counts masked weights still present in the final model as well as physically removed parameters. If classifier narrowing is enabled, its savings count toward the target. An explicit zero target retains the head-only control, whose measured reduction can be positive. The launcher tries a value from the mapping, measures the result, and retries from the same base weights and calibration set. A result within three percentage points of the target advances to evaluation and any requested retraining. Search ends after at most 12 attempts and reports the closest measured result if it cannot meet the tolerance.
 
 ```bash
 python main.py dataset=cifar100 dataset.class_subset=distinct model=resnet50 \
   pruning=ocap pruning.pruning_ratio=0.5 num_pruning_samples=25 device=cuda
 ```
 
-The shared [mapping](config/pruning_mapping.json) starts with 1,638 measurements from the CIFAR-100 distinct sweep. Successful matches are saved there and verified again on reuse. The table keys on the model, checkpoint hash, dataset, selected classes, calibration budget, seed, and pruning settings. Use `pruning.mapping_path=/path/to/mapping.json` for a separate writable table. Metrics record `requested_ratio` (target), `input_ratio` (value passed to the method), and `achieved_pruning_fraction` (measured result before narrowing). Accuracy and latency plots use measured pruning on the horizontal axis.
+The shared [mapping](config/pruning_mapping.json) starts with 1,638 measurements from the CIFAR-100 distinct sweep. Successful matches are saved there and verified again on reuse. The table keys on the model, checkpoint hash, dataset, selected classes, calibration budget, seed, head narrowing, and pruning settings. Use `pruning.mapping_path=/path/to/mapping.json` for a separate writable table. Metrics record `requested_ratio` (target), `input_ratio` (value passed to the method), and `achieved_pruning_fraction` (measured result after any head narrowing). Accuracy and latency plots use measured pruning on the horizontal axis.
 
 Set `pruning.ratio_mode=raw` to pass ratios directly, for example when reproducing a historical threshold sweep. The built-in smoke presets set raw mode for execution checks. The pruning-curve experiment also always uses raw inputs. Import additional completed raw curves with `python -m pruning.ratio_mapping /path/to/sweep`.
 
@@ -216,7 +216,7 @@ python experiments.py --experiment pruning-curve --execute \
   --set device=cuda --set dataset.class_subset=distinct
 ```
 
-By default this uses the CIFAR-100 ResNet-50 checkpoint, OCAP-AB, and 25 calibration images per class. Change the model or strategy with `--set model=...` or `--set pruning=...`. Each ratio starts from the same checkpoint and retains its classifier. The run skips training, retraining, and test evaluation. Its `metrics.json` reports physical parameter removal and masked weights separately. OCAP-AB ratios that select no channels are recorded as valid zero-removal points.
+By default this uses the CIFAR-100 ResNet-50 checkpoint, OCAP-AB, and 25 calibration images per class. Change the model or strategy with `--set model=...` or `--set pruning=...`. Each ratio starts from the same checkpoint. Set `replace_last_layer=true` to include classifier narrowing in the measurement. The run skips training, retraining, and test evaluation. Its `metrics.json` reports physical parameter removal and masked weights separately. OCAP-AB ratios that select no channels are recorded as valid zero-removal points.
 
 Plot a GTSRB retraining smoke sweep with one model per row and one pruning strategy per column:
 

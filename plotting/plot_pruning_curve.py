@@ -70,7 +70,7 @@ def main():
     fig.supylabel("Share of original parameters removed or masked")
     fig.legend([handles[method] for method in methods], [handles[method].get_label() for method in methods],
                loc="lower center", bbox_to_anchor=(.5, .065), ncol=4, frameon=False)
-    fig.text(.5, .035, "Solid: physically removed  •  Dashed: masked (model size unchanged)  •  Dotted: equality",
+    fig.text(.5, .035, "Solid: physically removed  •  Dashed: removed or masked  •  Dotted: equality",
              ha="center", fontsize=10)
     fig.subplots_adjust(left=.085, right=.97, top=.88, bottom=.24, wspace=.15, hspace=.36)
     output = sweep / "plots"

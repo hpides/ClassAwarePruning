@@ -30,8 +30,7 @@ class PruningTargetTests(unittest.TestCase):
             data = SimpleNamespace(classes=[0, 1], calibration=None, calibration_counts={}, image_size=32)
             inputs = []
 
-            def variants(base, cfg, ratios, *args, narrow_head=True):
-                self.assertFalse(narrow_head)
+            def variants(base, cfg, ratios, *args):
                 ratio, = ratios
                 inputs.append(ratio)
                 removed = int(74 * ratio)

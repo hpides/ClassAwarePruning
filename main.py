@@ -89,7 +89,7 @@ def verify_weight_mask(model, mask):
 def pruning_runs(cfg, base, ratios, data, example, device):
     """Yield the accepted variant and report the requested, applied and measured ratios."""
     arguments = (data.calibration, example, device, data.classes)
-    if cfg.pruning.ratio_mode == "raw" or not any(ratios):
+    if cfg.pruning.ratio_mode == "raw":
         for ratio, variant in zip(ratios, prune_variants(base, cfg, ratios, *arguments)):
             yield {"requested_ratio": ratio, "input_ratio": ratio}, variant
         return
@@ -108,8 +108,8 @@ def pruning_runs(cfg, base, ratios, data, example, device):
         measured = {}
         calibration = selection = removal = 0.0
         for _ in range(MAX_ATTEMPTS):
-            # Each retry starts from the original weights and keeps the full head for measurement.
-            candidate = prune_variants(base, cfg, [ratio], *arguments, narrow_head=False)
+            # Each retry starts from the original weights, then applies the configured head change.
+            candidate = prune_variants(base, cfg, [ratio], *arguments)
             try:
                 model, plan, mask, calibrated, selected, cut = next(candidate)
             finally:
@@ -122,15 +122,15 @@ def pruning_runs(cfg, base, ratios, data, example, device):
             achieved = (removed + masked) / baseline
             measured[ratio] = achieved
             print(f"Pruning target {target:.2%} | input {ratio:.4%} | measured {achieved:.2%}", flush=True)
-            if abs(achieved - target) <= TOLERANCE + 1e-12:
+            within_tolerance = abs(achieved - target) <= TOLERANCE + 1e-12
+            if target == 0 or within_tolerance:
                 point = {"input_ratio": ratio, "target_fraction": target, "achieved_fraction": achieved,
                          "removed_parameters": removed, "masked_weights": masked,
                          "source": cfg.run_name or "direct run"}
-                with mapping.update() as table:
-                    mapping.merge(table, key, [point])
-                    points = mapping.curve(table, key)["points"]
-                if cfg.replace_last_layer:
-                    mask.select_classes(model, data.classes)
+                if within_tolerance:
+                    with mapping.update() as table:
+                        mapping.merge(table, key, [point])
+                        points = mapping.curve(table, key)["points"]
                 yield {
                     "requested_ratio": target, "input_ratio": ratio,
                     "achieved_pruning_fraction": achieved, "pruning_removed_parameters": removed,
@@ -260,10 +260,10 @@ def pruning_curve(cfg, output, base, ratios, data, example, device):
 
 def run(cfg, output):
     if cfg.evaluation.pruning_curve and (
-        cfg.training.train or cfg.training.retrain_after_pruning or cfg.replace_last_layer
+        cfg.training.train or cfg.training.retrain_after_pruning
         or cfg.evaluation.pruning_smoke_test or cfg.evaluation.retraining_smoke_test
     ):
-        raise ValueError("Pruning curves require training, retraining, classifier narrowing and smoke modes to be disabled.")
+        raise ValueError("Pruning curves require training, retraining and smoke modes to be disabled.")
     checkpoint = resolve_pretrained_checkpoint(cfg)
     if checkpoint is not None:
         cfg.model.pretrained_weights_path = str(checkpoint)
