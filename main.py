@@ -103,16 +103,21 @@ def smoke_test(cfg, output, base, ratios, data, example, device):
     }
     variants = prune_variants(base, cfg, ratios, data.calibration, example, device, data.classes)
     unstructured = cfg.pruning.name.startswith("unstructured_")
+    ocap_ab = cfg.pruning.name == "ocap" and cfg.pruning.variant == "ab"
     total_weights = sum(weight.numel() for weight in weights(base).values()) if unstructured else 0
     for ratio, (model, plan, mask, _, _, _) in zip(ratios, variants):
         parameters = sum(parameter.numel() for parameter in model.parameters())
+        pruned_channels = sum(map(len, plan.values()))
         masked_weights = 0
         if unstructured:
             masked_weights = verify_weight_mask(model, mask)
             if not masked_weights or masked_weights != int(ratio * total_weights) or parameters != base_parameters:
                 raise ValueError("Unstructured pruning must meet the mask budget and preserve parameter count.")
-        elif not any(plan.values()) or parameters >= base_parameters:
-            raise ValueError("Structured pruning must remove channels and reduce parameter count.")
+        else:
+            removed_parameters = parameters < base_parameters
+            valid_noop = ocap_ab and pruned_channels == 0 and parameters == base_parameters
+            if not valid_noop and (pruned_channels == 0 or not removed_parameters):
+                raise ValueError("Structured pruning must remove channels and reduce parameter count.")
 
         with torch.no_grad():
             images, _ = next(iter(data.subset_test))
@@ -121,7 +126,7 @@ def smoke_test(cfg, output, base, ratios, data, example, device):
                 raise ValueError("The pruned model must produce finite logits with the expected shape.")
         row = {
             "requested_ratio": ratio, "parameters": parameters, "masked_weights": masked_weights,
-            "pruned_channels": sum(map(len, plan.values())), "output_shape": list(logits.shape),
+            "pruned_channels": pruned_channels, "output_shape": list(logits.shape),
         }
         if cfg.evaluation.retraining_smoke_test:
             torch.manual_seed(cfg.seed)
@@ -150,7 +155,44 @@ def smoke_test(cfg, output, base, ratios, data, example, device):
     return report
 
 
+def pruning_curve(cfg, output, base, ratios, data, example, device):
+    base.eval()
+    baseline = sum(parameter.numel() for parameter in base.parameters())
+    report = {
+        "config": OmegaConf.to_container(cfg, resolve=True),
+        "device": str(device),
+        "classes": data.classes,
+        "calibration_samples_per_class": data.calibration_counts,
+        "baseline": {"parameters": baseline},
+        "runs": [],
+    }
+    variants = prune_variants(base, cfg, ratios, data.calibration, example, device, data.classes)
+    for ratio, (model, plan, mask, _, _, _) in zip(ratios, variants):
+        parameters = sum(parameter.numel() for parameter in model.parameters())
+        removed = baseline - parameters
+        masked = sum(keep.numel() - keep.count_nonzero().item() for keep in mask.keep.values())
+        report["runs"].append({
+            "requested_ratio": ratio,
+            "parameters": parameters,
+            "removed_parameters": removed,
+            "parameter_reduction": removed / baseline,
+            "pruned_channels": sum(map(len, plan.values())),
+            "masked_weights": masked,
+            "effective_parameter_reduction": (removed + masked) / baseline,
+        })
+        write_json(output / "metrics.json", report)
+        print(f"Requested {ratio:.0%} | removed {removed:,} ({removed / baseline:.2%}) | "
+              f"masked {masked:,}", flush=True)
+        del model
+    return report
+
+
 def run(cfg, output):
+    if cfg.evaluation.pruning_curve and (
+        cfg.training.train or cfg.training.retrain_after_pruning or cfg.replace_last_layer
+        or cfg.evaluation.pruning_smoke_test or cfg.evaluation.retraining_smoke_test
+    ):
+        raise ValueError("Pruning curves require training, retraining, classifier narrowing and smoke modes to be disabled.")
     checkpoint = resolve_pretrained_checkpoint(cfg)
     if checkpoint is not None:
         cfg.model.pretrained_weights_path = str(checkpoint)
@@ -173,6 +215,8 @@ def run(cfg, output):
                        checkpoint=cfg.model.pretrained_weights_path).to(device)
     print(f"{cfg.model.name} / {cfg.dataset.name} / {cfg.pruning.name} on {device}, classes {classes}", flush=True)
 
+    if cfg.evaluation.pruning_curve:
+        return pruning_curve(cfg, output, base, ratios, data, example, device)
     if cfg.evaluation.pruning_smoke_test or cfg.evaluation.retraining_smoke_test:
         return smoke_test(cfg, output, base, ratios, data, example, device)
 
@@ -216,6 +260,7 @@ def run(cfg, output):
             "after_pruning": immediate,
             "model": model_stats,
             "parameter_reduction": 1 - model_stats["parameters"] / baseline["parameters"],
+            "pruned_channels": sum(map(len, plan.values())),
             "layer_weight_reduction": {name: 1 - counts[name] / old for name, old in base_weight_counts.items()},
             "root_channel_reduction": {name: len(indices) / original_channels[name] for name, indices in plan.items()},
         }

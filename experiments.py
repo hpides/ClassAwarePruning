@@ -42,7 +42,7 @@ PRESET_NAMES = {
     "29": "efficientnet-smoke",
 }
 EXTRA_PRESETS = ("paper", "class-counts", "smoke", "smoke-all", "smoke-gtsrb", "finetune-gtsrb",
-                 "finetune-cifar100", "cifar100-similar", "cifar100-distinct")
+                 "finetune-cifar100", "cifar100-similar", "cifar100-distinct", "pruning-curve")
 SMOKE_CONFIG = {
     "dataset": "synthetic", "selected_classes": [1, 3], "num_pruning_samples": 2,
     "training.use_pretrained_model": False, "training.retrain_after_pruning": False,
@@ -105,6 +105,9 @@ def smoke_matrix(*, dataset="synthetic"):
     return runs, skipped
 
 
+CIFAR100_OPT_IN_METHODS = {"cap", "random", "unstructured_random"}
+
+
 def cifar100_matrix(subset):
     """Use the supported model/method matrix with the standard evaluation path."""
     if subset not in {"similar", "distinct"}:
@@ -124,6 +127,15 @@ def cifar100_matrix(subset):
 
 
 def preset(name, retrain_control=False):
+    if name == "pruning-curve":
+        yield {
+            "dataset": "cifar100", "dataset.download": True,
+            "model": "resnet50", "pruning": "ocap", "num_pruning_samples": 25,
+            "training.train": False, "training.retrain_after_pruning": False,
+            "replace_last_layer": False, "evaluation.pruning_curve": True,
+            "pruning.pruning_ratio": [percent / 100 for percent in range(0, 101, 5)],
+        }
+        return
     if name in {"finetune-gtsrb", "finetune-cifar100"}:
         config_dir = Path(__file__).with_name("config")
         for path in sorted((config_dir / "model").glob("*.yaml")):
@@ -212,6 +224,8 @@ def main():
     parser.add_argument("--execute", action="store_true", help="Launch the runs. Default is a dry run.")
     parser.add_argument("--exclude-pruning", action="append", default=[], metavar="METHOD",
                         help="Exclude a pruning method from the sweep. Repeat for multiple methods.")
+    parser.add_argument("--include-pruning", action="append", default=[], metavar="METHOD",
+                        help="Opt into cap, random or unstructured_random in a CIFAR-100 comparison. Repeat as needed.")
     parser.add_argument("--retrain-control", action="store_true", help="Enable retraining in the no-retraining preset")
     parser.add_argument("--output", type=Path, help="Parent directory for the sweep results")
     errors = parser.add_mutually_exclusive_group()
@@ -241,7 +255,13 @@ def main():
             runs = list(preset(name, args.retrain_control))
     except ValueError as exc:
         parser.error(str(exc))
+    included = set(args.include_pruning)
+    cifar100_comparison = name in {"cifar100-similar", "cifar100-distinct"}
+    if included and (not cifar100_comparison or included - CIFAR100_OPT_IN_METHODS):
+        parser.error("--include-pruning accepts cap, random or unstructured_random on CIFAR-100 comparison presets.")
     excluded = set(args.exclude_pruning)
+    if cifar100_comparison:
+        excluded |= CIFAR100_OPT_IN_METHODS - included
     if excluded:
         known = {case.get("pruning") for case in [*runs, *skipped]}
         if excluded - known:

@@ -45,6 +45,7 @@ training:
   optimizer: adamw
 
 evaluation:
+  pruning_curve: false
   pruning_smoke_test: false
   retraining_smoke_test: false
   warmup_batches: 2

@@ -158,7 +158,7 @@ python experiments.py --experiment cifar100-similar --execute --fail-fast --set 
 python experiments.py --experiment cifar100-distinct --execute --fail-fast --set device=cuda
 ```
 
-The two matrix presets each run 98 implemented model/strategy combinations, record seven unavailable combinations in `skipped.json`, use ratios `[0,0.25,0.5,0.75,0.9]`, batch size 16, and up to five epochs of retraining per ratio. They use the normal evaluation path with a classifier narrowed to the ten selected classes, matching the ImageNet subset protocol. The zero-ratio control isolates the effect of classifier narrowing and subsequent retraining. Override shared settings with `--set`; omit `--execute` to preview.
+The two matrix presets each run 78 supported model/strategy combinations by default. CAP, structured random, and unstructured random are opt-in. Pass `--include-pruning cap`, `--include-pruning random`, or `--include-pruning unstructured_random` to add them back to a sweep. The presets record unavailable combinations in `skipped.json`, use ratios `[0,0.25,0.5,0.75,0.9]`, batch size 16, and up to five epochs of retraining per ratio. They use the normal evaluation path with a classifier narrowed to the ten selected classes, matching the ImageNet subset protocol. The zero-ratio control isolates the effect of classifier narrowing and subsequent retraining. Override shared settings with `--set`; omit `--execute` to preview.
 
 CNNs default to 32x32 inputs and ViT-B/16 to 224x224. Training uses a native 32-pixel random crop with four-pixel padding, resizing to the model's input size, and a random horizontal flip. Validation/calibration/test transforms are deterministic. ImageNet mean/std normalization is used consistently for baseline training and pruning. Use `--set dataset.image_size=224` during fine-tuning to train every model at 224x224 instead. Imported metadata retains that size and rejects conflicting sizes when loading. Pass `--set dataset.root=/path/to/cifar100 --set dataset.download=false` to use an existing dataset.
 
@@ -195,6 +195,15 @@ python experiments.py --grid 'dataset=["synthetic"]' \
 ```
 
 ## Outputs
+
+Measure requested versus actual pruning at 5 percentage point intervals from 0% to 100%:
+
+```bash
+python experiments.py --experiment pruning-curve --execute \
+  --set device=cuda --set dataset.class_subset=distinct
+```
+
+By default this uses the CIFAR-100 ResNet-50 checkpoint, OCAP-AB, and 25 calibration images per class. Change the model or strategy with `--set model=...` or `--set pruning=...`. Each ratio starts from the same checkpoint and retains its classifier. The run skips training, retraining, and test evaluation. Its `metrics.json` reports physical parameter removal and masked weights separately. OCAP-AB ratios that select no channels are recorded as valid zero-removal points.
 
 Plot a GTSRB retraining smoke sweep with one model per row and one pruning strategy per column:
 

@@ -167,6 +167,9 @@ def prune_variants(base, cfg, ratios, loader, example, device, classes):
             elif ratio:
                 global_scope = method in {"torchpruner", "lrp", "lrp_opt"} or cfg.pruning.get("pruning_scope") == "global"
                 plan = plans[index] if plans is not None else channel_plan(scores, ratio, global_scope=global_scope)
+                if method == "ocap" and cfg.pruning.variant == "ab" and not any(plan.values()):
+                    print(f"OCAP-AB selected no channels at ratio {ratio:g}; recording zero channel removal.",
+                          flush=True)
             select_seconds = perf_counter() - start_scores
             apply_plan(model, plan, example)
 

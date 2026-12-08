@@ -33,10 +33,16 @@ def method_key(pruning):
 
 def read_sweep(sweep):
     """Use local numbered folders, since manifests may refer to a different server."""
-    points, unsupported, failed = [], {}, []
+    points, unsupported, failed = [], {}, {}
     for entry in json.loads((sweep / "runs.json").read_text()):
         if entry["exit_code"]:
-            failed.append(entry["run"])
+            overrides = dict(arg.split("=", 1) for arg in entry.get("command", []) if "=" in arg)
+            model = overrides.get("model", "unknown").strip('"')
+            pruning = {"name": overrides.get("pruning", "unknown").strip('"')}
+            for key in ("variant", "attribution"):
+                if f"pruning.{key}" in overrides:
+                    pruning[key] = overrides[f"pruning.{key}"].strip('"')
+            failed[(model, method_key(pruning))] = entry["run"]
             continue
         path = sweep / f"{entry['run']:04d}" / "metrics.json"
         report = json.loads(path.read_text())
@@ -88,8 +94,8 @@ def plot_sweep(sweep, *, degree="effective", dpi=150):
     grouped = defaultdict(list)
     for point in points:
         grouped[(point["model"], point["method"])].append(point)
-    models = {point["model"] for point in points} | {key[0] for key in unsupported}
-    methods = {point["method"] for point in points} | {key[1] for key in unsupported}
+    models = {point["model"] for point in points} | {key[0] for key in unsupported | failed}
+    methods = {point["method"] for point in points} | {key[1] for key in unsupported | failed}
     models = sorted(models, key=lambda value: (MODEL_ORDER.index(value) if value in MODEL_ORDER else 999, value))
     methods = sorted(methods, key=lambda value: (METHOD_ORDER.index(value) if value in METHOD_ORDER else 999, value))
     blue, orange = "#1764ab", "#c65c00"
@@ -97,7 +103,7 @@ def plot_sweep(sweep, *, degree="effective", dpi=150):
                              figsize=(3.5 * len(methods) + 1, 2.8 * len(models) + 2.3))
     fig.subplots_adjust(left=.045, right=.97, top=.90, bottom=.08, wspace=.70, hspace=.45)
     for row, model in enumerate(models):
-        latency_max = max(point["sample_latency_ms"] for point in points if point["model"] == model)
+        latency_max = max((point["sample_latency_ms"] for point in points if point["model"] == model), default=0)
         for col, method in enumerate(methods):
             ax = axes[row, col]
             if row == 0:
@@ -105,7 +111,11 @@ def plot_sweep(sweep, *, degree="effective", dpi=150):
             values = sorted(grouped.get((model, method), []), key=lambda point: point[f"{degree}_fraction"])
             if not values:
                 ax.set_facecolor("#f0f0f0")
-                ax.text(.5, .5, "Unsupported" if (model, method) in unsupported else "No results",
+                pair = (model, method)
+                label = "Unsupported" if pair in unsupported else "No results"
+                if pair in failed:
+                    label = f"Failed ({failed[pair]:04d})"
+                ax.text(.5, .5, label,
                         ha="center", va="center", transform=ax.transAxes, color="#666666", fontsize=10)
                 ax.set_xticks([])
                 ax.set_yticks([])
@@ -135,7 +145,7 @@ def plot_sweep(sweep, *, degree="effective", dpi=150):
         fig.text(.012, (bounds.y0 + bounds.y1) / 2, MODEL_LABELS.get(model, model),
                  rotation=90, ha="center", va="center", fontsize=13, fontweight="bold")
 
-    fig.suptitle("GTSRB pruning: post-retraining test accuracy and sample latency", fontsize=22, y=.982)
+    fig.suptitle("Post-retraining test accuracy and sample latency", fontsize=22, y=.982)
     fig.text(.5, .952, sweep.name, ha="center", fontsize=12, color="#555555")
     fig.legend(handles=[Line2D([], [], color=blue, marker="o", label="Test accuracy (left axis)"),
                         Line2D([], [], color=orange, marker="s", linestyle="--", label="Sample latency (right axis)")],
@@ -164,7 +174,7 @@ def plot_sweep(sweep, *, degree="effective", dpi=150):
         writer.writeheader()
         writer.writerows(points)
     summary = {"sweep": sweep.name, "models": models, "methods": methods, "degree": degree,
-               "measurements": len(points), "single_degree_per_pair": single_points, "failed_runs": failed,
+               "measurements": len(points), "single_degree_per_pair": single_points, "failed_runs": list(failed.values()),
                "unsupported": [{"model": key[0], "method": key[1], "reason": reason}
                                for key, reason in unsupported.items()], "notes": note}
     (output / "plot_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
