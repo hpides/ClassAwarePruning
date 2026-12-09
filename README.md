@@ -223,11 +223,27 @@ python experiments.py --grid 'dataset=["synthetic"]' \
   --set training.retrain_after_pruning=false --execute
 ```
 
+## Full pruning benchmark
+
+```bash
+python experiments.py --experiment full-benchmark --execute --set device=cuda \
+  --data-dir /data_sata/jonas.schulze/data/CAP-datasets \
+  --checkpoint-dir /data_sata/jonas.schulze/data/CAP-model-checkpoints
+```
+
+The preset covers all supported combinations of the seven models and twelve pruning strategies or variants across the similar and distinct subsets of GTSRB, ImageNet, and CIFAR-100. CAP, structured random, and unstructured random are opt-in through `--include-pruning`. By default there are 468 jobs with 21 targets each. Omit `--execute` to preview them. The launcher expects the dataset folders `gtsrb`, `imagenet`, and `cifar100` under `--data-dir`, and the seven pretrained GTSRB and CIFAR-100 baselines under their respective repo `checkpoints/` subdirectories. ImageNet starts from the configured Torchvision weights.
+
+The targets are 0%, 5%, 10%, and so on through 95%, followed by 99%. The 0% control narrows the classifier and fine-tunes it. Every other target includes classifier savings in the measured reduction. Each job uses the full training subset and up to 25 calibration images per class. For each accepted target, fine-tuning runs until validation accuracy has gone 10 consecutive epochs without strictly improving. Test accuracy, batch and sample latency, and GPU measurements are recorded for the baseline, immediately after pruning, and after restoring the best retraining checkpoint. FLOP profiling uses a synthetic input.
+
+The model file is updated atomically each time validation accuracy improves. Files go under `<checkpoint-dir>/<sweep>/<run>/pruned-<index>.pt`, and each completed ratio lists its file in `metrics.json` alongside `retraining_seconds`, the validation history, and GPU utilization and memory measurements. To evaluate the saved weights later, call `models.load_pruned_checkpoint(path, device="cuda")` to reconstruct the pruned model and recover its output class order.
+
 ## Outputs
 
 ### Target an actual parameter reduction
 
 By default, `pruning.pruning_ratio` is a target fraction of the original model's parameters. For structured pruning it measures physical removal. For unstructured pruning it counts masked weights still present in the final model as well as physically removed parameters. If classifier narrowing is enabled, its savings count toward the target. An explicit zero target retains the head-only control, whose measured reduction can be positive. The launcher tries a value from the mapping, measures the result, and retries from the same base weights and calibration set. A result within three percentage points of the target advances to evaluation and any requested retraining. The search tries up to 12 inputs, then makes one final attempt at 100% input if it has not already tried it. If no attempt meets the tolerance, the run records the measured endpoint with `target_status: input_limit` and continues to the next target. These rows have no accuracy or latency measurements and appear as gray dotted lines in the plot.
+
+If narrowing the classifier alone removes more than a positive target plus its tolerance, the run records the minimum reduction with `target_status: head_floor` and proceeds to the next target.
 
 ```bash
 python main.py dataset=cifar100 dataset.class_subset=distinct model=resnet50 \

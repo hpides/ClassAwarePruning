@@ -10,8 +10,18 @@ from torch.nn import functional as F
 from evaluation import accuracy
 
 
+def save_checkpoint(path, contents):
+    path = Path(path)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    try:
+        torch.save(contents, temporary)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def fit(model, train, validation, device, cfg, *, retrain=False, rows=None, mask=None, teacher=None,
-        checkpoint_path=None):
+        checkpoint_path=None, checkpoint_metadata=None):
     epochs = cfg.retrain_epochs if retrain else cfg.epochs
     if epochs is not None and (type(epochs) is not int or epochs < 1):
         raise ValueError("The epoch limit must be a positive integer or null.")
@@ -65,10 +75,11 @@ def fit(model, train, validation, device, cfg, *, retrain=False, rows=None, mask
             best_accuracy, best_epoch = val_accuracy, epoch
             best_state = {name: value.detach().to("cpu", copy=True) for name, value in model.state_dict().items()}
             if checkpoint_path is not None:
-                path = Path(checkpoint_path)
-                temporary = path.with_suffix(path.suffix + ".tmp")
-                torch.save(best_state, temporary)
-                temporary.replace(path)
+                state = best_state
+                if checkpoint_metadata is not None:
+                    state = {**checkpoint_metadata, "state_dict": best_state, "best_epoch": best_epoch,
+                             "validation_accuracy_pct": best_accuracy}
+                save_checkpoint(checkpoint_path, state)
         if epoch - best_epoch >= cfg.patience:
             print(f"Early stopping after {cfg.patience} epochs without validation improvement.", flush=True)
             break

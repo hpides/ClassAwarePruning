@@ -50,10 +50,12 @@ evaluation:
   pruning_curve: false
   pruning_smoke_test: false
   retraining_smoke_test: false
+  test_inference: true
   warmup_batches: 2
   count_flops: true
   track_gpu: true
   save_models: false
+  checkpoint_dir: null
 
 hydra:
   run:

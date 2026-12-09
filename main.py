@@ -20,7 +20,7 @@ from pruning.gpu_tracking import GPUTracker
 from pruning.ratio_mapping import DEFAULT_PATH, MAX_ATTEMPTS, TOLERANCE, Mapping, context, initial_ratio, retry_ratio
 from pruning.structure import apply_plan
 from pruning.unstructured import WeightMask, global_masks, weight_scores, weights
-from training import fit
+from training import fit, save_checkpoint
 
 
 def validate(cfg):
@@ -53,8 +53,9 @@ def validate(cfg):
         raise ValueError("Use a positive per-class sample cap or a fraction in (0, 1].")
     if cfg.training.train and cfg.training.epochs is not None and cfg.training.epochs < 1:
         raise ValueError("training.epochs must be positive or null for base training.")
-    if cfg.training.retrain_after_pruning and cfg.training.retrain_epochs < 1:
-        raise ValueError("training.retrain_epochs must be positive for fine-tuning.")
+    epochs = cfg.training.retrain_epochs
+    if cfg.training.retrain_after_pruning and epochs is not None and (type(epochs) is not int or epochs < 1):
+        raise ValueError("training.retrain_epochs must be a positive integer or null for fine-tuning.")
     if cfg.evaluation.retraining_smoke_test and not cfg.training.retrain_after_pruning:
         raise ValueError("Retraining smoke tests require training.retrain_after_pruning=true.")
     if min(cfg.training.batch_size_train, cfg.training.batch_size_test, cfg.training.patience) < 1:
@@ -88,7 +89,7 @@ def verify_weight_mask(model, mask):
 
 
 def pruning_runs(cfg, base, ratios, data, example, device):
-    """Yield accepted variants or a measurement alone when the 100% input misses."""
+    """Yield accepted variants or diagnostics for targets that cannot be met."""
     arguments = (data.calibration, example, device, data.classes)
     if cfg.pruning.ratio_mode == "raw":
         for ratio, variant in zip(ratios, prune_variants(base, cfg, ratios, *arguments)):
@@ -96,6 +97,11 @@ def pruning_runs(cfg, base, ratios, data, example, device):
         return
 
     baseline = sum(parameter.numel() for parameter in base.parameters())
+    head_removed = 0
+    if cfg.replace_last_layer:
+        _, head = classifier(base)
+        head_removed = (head.out_features - len(data.classes)) * (head.in_features + int(head.bias is not None))
+    head_fraction = head_removed / baseline
     checkpoint = cfg.model.pretrained_weights_path
     digest = sha256(checkpoint) if checkpoint else None
     config = OmegaConf.to_container(cfg, resolve=True)
@@ -105,7 +111,18 @@ def pruning_runs(cfg, base, ratios, data, example, device):
     points = mapping.points(key)
 
     for target in ratios:
-        ratio = initial_ratio(points, target)
+        if target > 0 and head_fraction - target > TOLERANCE + 1e-12:
+            print(f"Pruning target {target:.2%} skipped | classifier narrowing alone removes {head_fraction:.2%}.",
+                  flush=True)
+            yield {
+                "requested_ratio": target, "input_ratio": 0.0, "target_status": "head_floor",
+                "achieved_pruning_fraction": head_fraction, "pruning_removed_parameters": head_removed,
+                "pruning_masked_weights": 0, "parameters": baseline - head_removed, "masked_weights": 0,
+                "parameter_reduction": head_fraction, "effective_parameter_reduction": head_fraction,
+                "pruned_channels": 0, "pruning_attempts": 0,
+            }, None
+            continue
+        ratio = 0.0 if target <= head_fraction else initial_ratio(points, target)
         measured = {}
         endpoint = None
         calibration = selection = removal = 0.0
@@ -213,7 +230,7 @@ def smoke_test(cfg, output, base, ratios, data, example, device, tracker):
                 raise ValueError("Structured pruning must remove channels and reduce parameter count.")
 
         with tracker.measure() as forward_gpu, torch.no_grad():
-            images, _ = next(iter(data.subset_test))
+            images, _ = next(iter(data.subset_test if cfg.evaluation.test_inference else data.subset_train))
             logits = model(images.to(device))
             if logits.shape != (len(images), head.out_features) or not torch.isfinite(logits).all():
                 raise ValueError("The pruned model must produce finite logits with the expected shape.")
@@ -236,13 +253,14 @@ def smoke_test(cfg, output, base, ratios, data, example, device, tracker):
             row["retraining_seconds"] = perf_counter() - start
             if unstructured:
                 verify_weight_mask(model, mask)
-            row["test_samples"] = len(data.subset_test.dataset)
-            row["after_retraining"] = tracker.record(
-                evaluate, model, data.subset_test, device, data.classes, False,
-                cfg.evaluation.warmup_batches, cfg.inference_with_onnx,
-                expected_outputs=head.out_features,
-            )
-            print(f"Test accuracy after retraining: {row['after_retraining']['accuracy_pct']:.2f}%", flush=True)
+            if cfg.evaluation.test_inference:
+                row["test_samples"] = len(data.subset_test.dataset)
+                row["after_retraining"] = tracker.record(
+                    evaluate, model, data.subset_test, device, data.classes, False,
+                    cfg.evaluation.warmup_batches, cfg.inference_with_onnx,
+                    expected_outputs=head.out_features,
+                )
+                print(f"Test accuracy after retraining: {row['after_retraining']['accuracy_pct']:.2f}%", flush=True)
         report["runs"].append(row)
         write_json(output / "metrics.json", report)
         print(f"Pruning smoke test passed at ratio {ratio:g}", flush=True)
@@ -318,17 +336,24 @@ def run(cfg, output):
     if cfg.evaluation.pruning_smoke_test or cfg.evaluation.retraining_smoke_test:
         return smoke_test(cfg, output, base, ratios, data, example, device, tracker)
 
+    checkpoint_dir = None
+    if cfg.evaluation.save_models:
+        checkpoint_dir = Path(cfg.evaluation.checkpoint_dir or output).expanduser().resolve()
+        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+
     def test(model, narrowed):
         return tracker.record(evaluate, model, data.subset_test, device, classes, narrowed,
                               cfg.evaluation.warmup_batches, cfg.inference_with_onnx)
 
     base_training = None
     if cfg.training.train:
-        base_training = tracker.record(fit, base, data.train, data.validation, device, cfg.training)
-        if cfg.evaluation.save_models:
-            torch.save(base.state_dict(), output / "base.pt")
+        base_training = tracker.record(
+            fit, base, data.train, data.validation, device, cfg.training,
+            checkpoint_path=checkpoint_dir / "base.pt" if checkpoint_dir is not None else None,
+        )
 
-    baseline = {**test(base, False), **profile_model(base, example, cfg.evaluation.count_flops)}
+    baseline = test(base, False) if cfg.evaluation.test_inference else {}
+    baseline.update(profile_model(base, example, cfg.evaluation.count_flops))
     base_weight_counts = {name: p.numel() for name, p in weights(base).items()}
     report = {
         "config": OmegaConf.to_container(cfg, resolve=True),
@@ -351,7 +376,7 @@ def run(cfg, output):
             continue
         ratio = measurement["requested_ratio"]
         model, plan, mask, calibration, selection, removal = variant
-        immediate = test(model, cfg.replace_last_layer)
+        immediate = test(model, cfg.replace_last_layer) if cfg.evaluation.test_inference else None
         model_stats = profile_model(model, example, cfg.evaluation.count_flops)
         current_weights = weights(model)
         counts = {name: p.numel() for name, p in current_weights.items()}
@@ -362,15 +387,26 @@ def run(cfg, output):
             "shared_calibration_seconds": calibration,
             "removal_seconds": removal,
             "pruning_seconds": calibration + selection + removal,
-            "after_pruning": immediate,
             "model": model_stats,
             "parameter_reduction": 1 - model_stats["parameters"] / baseline["parameters"],
             "pruned_channels": sum(map(len, plan.values())),
             "layer_weight_reduction": {name: 1 - counts[name] / old for name, old in base_weight_counts.items()},
             "root_channel_reduction": {name: len(indices) / original_channels[name] for name, indices in plan.items()},
         }
+        if immediate is not None:
+            row["after_pruning"] = immediate
         if "flops" in baseline:
             row["flops_reduction"] = 1 - model_stats["flops"] / baseline["flops"]
+        path = metadata = None
+        if checkpoint_dir is not None:
+            path = checkpoint_dir / f"pruned-{index:03d}.pt"
+            metadata = {
+                "model": cfg.model.name, "num_classes": num_classes, "image_size": data.image_size,
+                "classes": classes, "narrowed": cfg.replace_last_layer, "plan": plan,
+                "dataset": cfg.dataset.name, "pruning": OmegaConf.to_container(cfg.pruning, resolve=True),
+                "run_name": cfg.run_name, "requested_ratio": ratio, "input_ratio": measurement["input_ratio"],
+                "parameter_reduction": row["parameter_reduction"],
+            }
         if cfg.training.retrain_after_pruning:
             torch.manual_seed(cfg.seed)
             data.subset_train.generator.manual_seed(cfg.seed)
@@ -396,11 +432,13 @@ def run(cfg, output):
             row["retraining"] = tracker.record(
                 fit, model, data.subset_train, data.subset_validation, device, cfg.training,
                 retrain=True, rows=rows, mask=mask, teacher=teacher,
+                checkpoint_path=path, checkpoint_metadata=metadata,
             )
             del teacher
             synchronize(device)
             row["retraining_seconds"] = perf_counter() - start
-            row["after_retraining"] = test(model, cfg.replace_last_layer)
+            if cfg.evaluation.test_inference:
+                row["after_retraining"] = test(model, cfg.replace_last_layer)
         row["total_preparation_seconds"] = row["pruning_seconds"] + row.get("retraining_seconds", 0)
 
         if cfg.pruning.name.startswith("unstructured_"):
@@ -412,19 +450,16 @@ def run(cfg, output):
             row["masked_weight_fraction"] = masked / sum(counts.values())
             row["effective_parameter_reduction"] = 1 - (model_stats["parameters"] - masked) / baseline["parameters"]
 
-        if cfg.evaluation.save_models:
-            path = output / f"pruned-{index:03d}.pt"
-            torch.save({
-                "state_dict": model.state_dict(), "model": cfg.model.name,
-                "num_classes": num_classes, "image_size": data.image_size,
-                "classes": classes, "narrowed": cfg.replace_last_layer, "plan": plan,
-            }, path)
-            row["checkpoint"] = path.name
+        if path is not None:
+            if not cfg.training.retrain_after_pruning:
+                save_checkpoint(path, {**metadata, "state_dict": model.state_dict()})
+            row["checkpoint"] = str(path) if cfg.evaluation.checkpoint_dir else path.name
         report["runs"].append(row)
         write_json(output / "metrics.json", report)
         reduction = (f"weight sparsity {row['weight_sparsity']:.2%}" if "weight_sparsity" in row
                      else f"parameters removed {row['parameter_reduction']:.2%}")
-        print(f"Ratio {ratio:g} | accuracy {immediate['macro_accuracy_pct']:.2f}% | {reduction}", flush=True)
+        accuracy_note = f" | accuracy {immediate['macro_accuracy_pct']:.2f}%" if immediate is not None else ""
+        print(f"Ratio {ratio:g}{accuracy_note} | {reduction}", flush=True)
         del model, mask, current_weights, variant
     return report
 

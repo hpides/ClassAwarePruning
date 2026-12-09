@@ -42,7 +42,8 @@ PRESET_NAMES = {
     "29": "efficientnet-smoke",
 }
 EXTRA_PRESETS = ("paper", "class-counts", "smoke", "smoke-all", "smoke-gtsrb", "finetune-gtsrb",
-                 "finetune-cifar100", "cifar100-similar", "cifar100-distinct", "pruning-curve", "dataset-smoke")
+                 "finetune-cifar100", "cifar100-similar", "cifar100-distinct", "pruning-curve", "dataset-smoke",
+                 "full-benchmark")
 SMOKE_CONFIG = {
     "dataset": "synthetic", "selected_classes": [1, 3], "num_pruning_samples": 2,
     "training.use_pretrained_model": False, "training.retrain_after_pruning": False,
@@ -67,9 +68,26 @@ def study_grid(method, class_sets, ratios=None, **extra):
     })
 
 
-def smoke_matrix(*, dataset="synthetic"):
+def model_method_matrix():
     from pruning import method_incompatibility
 
+    config_dir = Path(__file__).with_name("config")
+    models = sorted(path.stem for path in (config_dir / "model").glob("*.yaml"))
+    methods = [{"pruning": path.stem} for path in sorted((config_dir / "pruning").glob("*.yaml"))]
+    methods.extend({"pruning": "torchpruner", "pruning.attribution": metric} for metric in ("apoz", "sensitivity"))
+    methods.append({"pruning": "ocap", "pruning.variant": "fr"})
+    runs, skipped = [], []
+    for model, method in product(models, methods):
+        config = {"model": model, **method}
+        reason = method_incompatibility(model, method["pruning"])
+        if reason:
+            skipped.append({**config, "reason": reason})
+        else:
+            runs.append(config)
+    return runs, skipped
+
+
+def smoke_matrix(*, dataset="synthetic"):
     base = {
         **SMOKE_CONFIG,
         "dataset": dataset,
@@ -86,34 +104,25 @@ def smoke_matrix(*, dataset="synthetic"):
             "evaluation.retraining_smoke_test": True,
         })
 
-    config_dir = Path(__file__).with_name("config")
-    models = sorted(path.stem for path in (config_dir / "model").glob("*.yaml"))
-    methods = [{"pruning": path.stem} for path in sorted((config_dir / "pruning").glob("*.yaml"))]
-    methods.extend({"pruning": "torchpruner", "pruning.attribution": metric} for metric in ("apoz", "sensitivity"))
-    methods.append({"pruning": "ocap", "pruning.variant": "fr"})
-    runs, skipped = [], []
-    for model, method in product(models, methods):
-        config = {"model": model, **method}
-        reason = method_incompatibility(model, method["pruning"])
-        if reason:
-            skipped.append({**config, "reason": reason})
-        else:
-            ratio = 0.75 if method["pruning"] == "ocap" and "pruning.variant" not in method else 0.25
-            run = {**base, **config, "pruning.pruning_ratio": ratio}
-            if dataset == "gtsrb":
-                run["training.batch_size_train"] = 8 if model == "vit_b_16" else 32
-            runs.append(run)
+    combinations, skipped = model_method_matrix()
+    runs = []
+    for config in combinations:
+        ratio = 0.75 if config["pruning"] == "ocap" and "pruning.variant" not in config else 0.25
+        run = {**base, **config, "pruning.pruning_ratio": ratio}
+        if dataset == "gtsrb":
+            run["training.batch_size_train"] = 8 if config["model"] == "vit_b_16" else 32
+        runs.append(run)
     return runs, skipped
 
 
-CIFAR100_OPT_IN_METHODS = {"cap", "random", "unstructured_random"}
+OPT_IN_METHODS = {"cap", "random", "unstructured_random"}
 
 
 def cifar100_matrix(subset):
     """Use the supported model/method matrix with the standard evaluation path."""
     if subset not in {"similar", "distinct"}:
         raise ValueError("Choose the similar or distinct CIFAR-100 subset.")
-    combinations, skipped = smoke_matrix()
+    combinations, skipped = model_method_matrix()
     base = {
         "dataset": "cifar100", "dataset.download": True, "dataset.class_subset": subset,
         "selected_classes": None, "training.use_pretrained_model": True, "training.train": False,
@@ -121,10 +130,31 @@ def cifar100_matrix(subset):
         "training.batch_size_train": 16, "training.batch_size_test": 16, "pruning.batch_size": 16,
         "pruning.pruning_ratio": [0, .25, .5, .75, .9], "replace_last_layer": True,
     }
-    runs = [{**base, **{key: value for key, value in combination.items()
-                       if key in {"model", "pruning", "pruning.attribution", "pruning.variant"}}}
-            for combination in combinations]
-    return runs, skipped
+    return [{**base, **combination} for combination in combinations], skipped
+
+
+def dataset_subset_cases():
+    for dataset, subset in product(("gtsrb", "imagenet", "cifar100"), ("distinct", "similar")):
+        if dataset == "imagenet":
+            yield {"dataset": dataset, "selected_classes": SUBSETS[subset]}
+        else:
+            yield {"dataset": dataset, "dataset.class_subset": subset, "dataset.download": True}
+
+
+def full_benchmark_matrix():
+    combinations, skipped = model_method_matrix()
+    base = {
+        "training.use_pretrained_model": True, "training.train": False,
+        "training.retrain_after_pruning": True, "training.retrain_epochs": None, "training.patience": 10,
+        "training.batch_size_train": 16, "training.batch_size_test": 16, "pruning.batch_size": 16,
+        "replace_last_layer": True, "num_pruning_samples": 25, "pruning.ratio_mode": "target",
+        "pruning.pruning_ratio": [percent / 100 for percent in range(0, 100, 5)] + [0.99],
+        "evaluation.track_gpu": True, "evaluation.save_models": True,
+    }
+    return (
+        [{**base, **dataset, **combination} for dataset, combination in product(dataset_subset_cases(), combinations)],
+        [{**dataset, **combination} for dataset, combination in product(dataset_subset_cases(), skipped)],
+    )
 
 
 def preset(name, retrain_control=False):
@@ -138,15 +168,8 @@ def preset(name, retrain_control=False):
             "replace_last_layer": True, "num_pruning_samples": 8,
             "dataset.subsample_size_per_class": 64,
         }
-        for dataset in ("gtsrb", "imagenet", "cifar100"):
-            for subset in ("distinct", "similar"):
-                run = {**base, "dataset": dataset}
-                if dataset == "imagenet":
-                    run["selected_classes"] = SUBSETS[subset]
-                else:
-                    run["dataset.class_subset"] = subset
-                    run["dataset.download"] = True
-                yield run
+        for dataset in dataset_subset_cases():
+            yield {**base, **dataset}
         return
     if name == "pruning-curve":
         yield {
@@ -246,9 +269,11 @@ def main():
     parser.add_argument("--exclude-pruning", action="append", default=[], metavar="METHOD",
                         help="Exclude a pruning method from the sweep. Repeat for multiple methods.")
     parser.add_argument("--include-pruning", action="append", default=[], metavar="METHOD",
-                        help="Opt into cap, random or unstructured_random in a CIFAR-100 comparison. Repeat as needed.")
+                        help="Opt into cap, random or unstructured_random in a comparison or full-benchmark preset.")
     parser.add_argument("--retrain-control", action="store_true", help="Enable retraining in the no-retraining preset")
     parser.add_argument("--output", type=Path, help="Parent directory for the sweep results")
+    parser.add_argument("--data-dir", type=Path, help="Parent directory of the dataset folders")
+    parser.add_argument("--checkpoint-dir", type=Path, help="Parent directory for pruned model checkpoints")
     errors = parser.add_mutually_exclusive_group()
     errors.add_argument("--fail-fast", action="store_true", help="Stop at the first failed run")
     errors.add_argument("--continue-on-error", action="store_true", help="Continue after failures (default)")
@@ -272,17 +297,19 @@ def main():
             runs, skipped = smoke_matrix(dataset="gtsrb" if name == "smoke-gtsrb" else "synthetic")
         elif name in {"cifar100-similar", "cifar100-distinct"}:
             runs, skipped = cifar100_matrix(name.removeprefix("cifar100-"))
+        elif name == "full-benchmark":
+            runs, skipped = full_benchmark_matrix()
         else:
             runs = list(preset(name, args.retrain_control))
     except ValueError as exc:
         parser.error(str(exc))
     included = set(args.include_pruning)
-    cifar100_comparison = name in {"cifar100-similar", "cifar100-distinct"}
-    if included and (not cifar100_comparison or included - CIFAR100_OPT_IN_METHODS):
-        parser.error("--include-pruning accepts cap, random or unstructured_random on CIFAR-100 comparison presets.")
+    opt_in_comparison = name in {"cifar100-similar", "cifar100-distinct", "full-benchmark"}
+    if included and (not opt_in_comparison or included - OPT_IN_METHODS):
+        parser.error("--include-pruning accepts cap, random or unstructured_random on comparison and full-benchmark presets.")
     excluded = set(args.exclude_pruning)
-    if cifar100_comparison:
-        excluded |= CIFAR100_OPT_IN_METHODS - included
+    if opt_in_comparison:
+        excluded |= OPT_IN_METHODS - included
     if excluded:
         known = {case.get("pruning") for case in [*runs, *skipped]}
         if excluded - known:
@@ -292,6 +319,8 @@ def main():
         if not runs:
             parser.error("No runs remain after excluding pruning methods.")
     finetuning = name in {"finetune-gtsrb", "finetune-cifar100"} and not args.grid
+    if finetuning and args.checkpoint_dir:
+        parser.error("Use --output to place baseline fine-tuning checkpoints and metrics together.")
     entrypoint = Path(__file__).with_name("finetune.py" if finetuning else "main.py").resolve()
     prefix = f"{'grid' if args.grid else name}-{datetime.now():%Y%m%d-%H%M%S}-"
     destination = (args.output or Path("outputs") / "sweeps").absolute()
@@ -304,7 +333,8 @@ def main():
     if skipped:
         for case in skipped:
             method = case.get("pruning.attribution", case["pruning"])
-            print(f"Skipped {case['model']} / {method} ({case['reason']})")
+            dataset = f"{case['dataset']} / " if name == "full-benchmark" else ""
+            print(f"Skipped {dataset}{case['model']} / {method} ({case['reason']})")
         if args.execute:
             (sweep / "skipped.json").write_text(json.dumps(skipped, indent=2) + "\n")
 
@@ -314,6 +344,11 @@ def main():
     results = []
     for index, config in enumerate(runs, 1):
         output = sweep / f"{index:04d}"
+        if args.data_dir:
+            config = {**config, "dataset.root": str(args.data_dir.expanduser().resolve() / config.get("dataset", "imagenet"))}
+        if args.checkpoint_dir:
+            checkpoint_dir = args.checkpoint_dir.expanduser().resolve() / sweep.name / output.name
+            config = {**config, "evaluation.save_models": True, "evaluation.checkpoint_dir": str(checkpoint_dir)}
         command = [sys.executable, "-u", str(entrypoint), *[override(key, value) for key, value in config.items()],
                    override("run_name", f"{sweep.name}-{output.name}"), *args.overrides,
                    override("hydra.run.dir", str(output))]

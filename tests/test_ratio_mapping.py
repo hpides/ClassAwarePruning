@@ -54,6 +54,32 @@ class PruningTargetTests(unittest.TestCase):
                 self.assertEqual(following["achieved_pruning_fraction"], second["achieved_pruning_fraction"])
                 self.assertEqual(Mapping(path).read(), saved)
 
+    def test_classifier_floor_skips_low_targets_and_keeps_zero_control(self):
+        with TemporaryDirectory() as directory:
+            cfg = self.config(Path(directory) / "mapping.json")
+            cfg.replace_last_layer = True
+            base = nn.Linear(10, 4)
+            data = SimpleNamespace(classes=[0, 1], calibration=None, calibration_counts={}, image_size=32)
+
+            def variants(base, cfg, ratios, *args):
+                ratio, = ratios
+                width = 8 if ratio else 10
+                yield nn.Linear(width, 2), {}, WeightMask({}), 0, 0, 0
+
+            with patch("main.prune_variants", side_effect=variants) as pruning:
+                [(control, model), (low, skipped), (following, pruned)] = list(
+                    pruning_runs(cfg, base, [0, 0.05, 0.60], data, None, None)
+                )
+            self.assertIsNotNone(model)
+            self.assertEqual(control["achieved_pruning_fraction"], 0.50)
+            self.assertIsNone(skipped)
+            self.assertEqual(low["target_status"], "head_floor")
+            self.assertEqual(low["achieved_pruning_fraction"], 0.50)
+            self.assertEqual(low["pruning_attempts"], 0)
+            self.assertIsNotNone(pruned)
+            self.assertLessEqual(abs(following["achieved_pruning_fraction"] - 0.60), 0.03)
+            self.assertEqual(pruning.call_count, 2)
+
     def test_exhausted_search_tries_endpoint_and_applies_normal_tolerance(self):
         for endpoint_removal in (74, 90, 99):
             with self.subTest(endpoint_removal=endpoint_removal), TemporaryDirectory() as directory:
