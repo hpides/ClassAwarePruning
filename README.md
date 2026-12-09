@@ -2,6 +2,21 @@
 
 This repository runs the pruning benchmark from [Analyzing the Efficiency of Class-Aware Pruning](../Paper/Analyzing%20the%20Efficiency%20of%20Class-Aware%20Pruning.pdf) and the additional model and method comparisons from `Repo_with_additions`. A run loads or trains a base model, prunes it at the requested ratios, optionally fine-tunes it on the target classes, and records the model and accuracy measurements. The [method audit](METHOD_AUDIT.md) records the source comparisons and deviations from the original algorithms.
 
+## Benchmark class subsets
+
+The numbers are zero-based class IDs in the original dataset classifier. The labels below follow the order used by the experiments.
+
+| Dataset | Subset | Class ID and label |
+|---|---|---|
+| ImageNet | Distinct | 985 daisy, 483 castle, 812 space shuttle, 924 guacamole, 107 jellyfish, 398 abacus, 970 alp, 51 triceratops, 145 king penguin, 916 website |
+| ImageNet | Similar | 724 pirate ship, 628 ocean liner, 484 catamaran, 576 gondola, 625 lifeboat, 814 speedboat, 472 canoe, 780 schooner, 554 fireboat, 871 trimaran |
+| CIFAR-100 | Distinct | 0 apple, 1 aquarium fish, 8 bicycle, 9 bottle, 23 cloud, 39 keyboard, 93 turtle, 68 road, 94 wardrobe, 99 worm |
+| CIFAR-100 | Similar | 47 maple, 52 oak, 56 palm, 59 pine, 96 willow, 54 orchid, 62 poppy, 70 rose, 82 sunflower, 92 tulip |
+| GTSRB | Distinct | 12 priority road, 13 yield, 14 stop, 17 no entry, 25 road work, 33 turn right ahead, 40 mandatory roundabout, 41 end of no passing |
+| GTSRB | Similar | 0 speed limit 20 km/h, 1 speed limit 30 km/h, 2 speed limit 50 km/h, 3 speed limit 60 km/h, 4 speed limit 70 km/h, 5 speed limit 80 km/h, 7 speed limit 100 km/h, 8 speed limit 120 km/h |
+
+ImageNet presets use the class lists in [experiments.py](experiments.py). CIFAR-100 and GTSRB support `dataset.class_subset=distinct` and `dataset.class_subset=similar` using [the CIFAR-100 config](config/dataset/cifar100.yaml) and [the GTSRB config](config/dataset/gtsrb.yaml).
+
 ## Install and run
 
 For an x86-64 Linux server running on CPU, create the Conda environment from the repository root. It installs CPU builds of PyTorch and Torchvision and the rest of the runtime dependencies from `pyproject.toml`.
@@ -64,7 +79,7 @@ APoZ preserves the [TorchPruner implementation's positive-activation convention]
 
 Both LRP variants support VGG-16 and the three ResNets. Select Hatefi et al.'s strategy with `pruning=lrp_opt`. CATRO requires at least two classes. Structured pruning preserves residual outputs in ResNet and uses internal expansion channels on MobileNetV2 and EfficientNet-B0.
 
-Dataset roots default to `data/<dataset>`. CIFAR-10, CIFAR-100, Imagenette and GTSRB can download via `dataset.download=true`. Class IDs follow each dataset's label order. `dataset.use_imagenet_labels=true` on Imagenette uses ImageNet IDs and a 1,000-output base head. When omitted, `selected_classes` defaults to `[10,20,30]` on ImageNet and all dataset classes elsewhere, unless a named `dataset.class_subset` is selected on CIFAR-100.
+Dataset roots default to `data/<dataset>`. CIFAR-10, CIFAR-100, Imagenette and GTSRB can download via `dataset.download=true`. Class IDs follow each dataset's label order. `dataset.use_imagenet_labels=true` on Imagenette uses ImageNet IDs and a 1,000-output base head. When omitted, `selected_classes` defaults to `[10,20,30]` on ImageNet and all dataset classes elsewhere, unless a named `dataset.class_subset` is selected on CIFAR-100 or GTSRB.
 
 `num_pruning_samples` sets the calibration cap per class. The default is 10 for LRP-opt, 25 for OCAP and CATRO, and 500 for the other data-based methods. A seeded stratified split reserves validation images before choosing calibration data. Set `dataset.subsample_size_per_class` or `dataset.subsample_ratio` to reduce the dataset before splitting. `pruning.batch_size` controls calibration batching independently of training. Calibration and validation use deterministic transforms.
 
@@ -141,8 +156,8 @@ CIFAR-100 uses its standard fine-label IDs. Two fixed, disjoint, ten-class subse
 
 | Subset | Fine-label IDs | Classes and rationale |
 |---|---|---|
-| `similar` | `[3,42,43,88,97,34,63,64,66,75]` | Bear, leopard, lion, tiger, wolf; fox, porcupine, possum, raccoon, skunk. All five members of the large-carnivore and medium-sized-mammal superclasses. |
-| `distinct` | `[0,1,8,9,23,39,54,68,94,99]` | Apple, aquarium fish, bicycle, bottle, cloud, keyboard, orchid, road, wardrobe, worm. One member from each of ten different superclasses. |
+| `similar` | `[47,52,56,59,96,54,62,70,82,92]` | Maple, oak, palm, pine, and willow, plus orchid, poppy, rose, sunflower, and tulip. All members of the trees and flowers superclasses. |
+| `distinct` | `[0,1,8,9,23,39,93,68,94,99]` | Apple, aquarium fish, bicycle, bottle, cloud, keyboard, turtle, road, wardrobe, and worm. One member from each of ten different superclasses. |
 
 These are reproducible semantic groupings, not an empirically measured ranking of visual similarity. Both subsets have equal per-class sample counts. Select them with `dataset.class_subset=similar` or `dataset.class_subset=distinct`; leave it null for all 100 classes. To provide explicit `selected_classes`, leave `dataset.class_subset=null` so the two selectors cannot conflict.
 
@@ -164,6 +179,10 @@ CNNs default to 32x32 inputs and ViT-B/16 to 224x224. Training uses a native 32-
 
 ## Launch experiments
 
+Run `python experiments.py --experiment dataset-smoke --execute --set device=cuda` to check the similar and distinct subsets of GTSRB, ImageNet and CIFAR-100. Each of the six runs uses pretrained ResNet-18, structured Taylor pruning targeting 30% measured removal, and five retraining epochs. The check caps each source split at 64 images per class and uses eight calibration images per class. It expects ImageNet under `data/imagenet` and the GTSRB/CIFAR-100 ResNet-18 checkpoints under `checkpoints/`.
+
+GTSRB accepts `dataset.class_subset=similar` for the eight numeric maximum speed-limit signs, or `dataset.class_subset=distinct` for eight signs chosen to vary in shape, color, and purpose. See [the class IDs](config/dataset/gtsrb.yaml).
+
 The launcher previews the exact commands by default and creates an isolated output directory for each run with `--execute`. It returns a nonzero exit code if any launched run fails and records exit codes in `runs.json`.
 
 ```bash
@@ -179,7 +198,7 @@ The `paper` preset sweeps Similar and Distinct ImageNet subsets on VGG-16 and Re
 
 `smoke-all` tests every configured model and pruning strategy on synthetic data. It also exercises APoZ, sensitivity, and OCAP-FR. It runs pruning and one post-pruning forward pass with the original classifier head. Each supported pair must produce finite logits and either reduce the parameter count (structured) or meet its weight-mask budget (unstructured). The sweep records supported runs in `runs.json` and incompatible combinations in `skipped.json`.
 
-`smoke-gtsrb` uses the same model/strategy matrix, pruning ratios, and two calibration images per class. It calibrates on GTSRB, fine-tunes for one epoch on its training subset, and records accuracy on the official test split in `metrics.json` under `after_retraining`. It keeps the 43-output classifier and uses classes `[1,3]` for calibration, training, and accuracy by default. Pass `--set selected_classes=null` to include all 43 classes. As in `smoke-all`, the base models start from random weights.
+`smoke-gtsrb` uses the same model/strategy matrix, pruning ratios, and two calibration images per class. It calibrates on GTSRB, fine-tunes for one epoch on its training subset, and records accuracy on the official test split in `metrics.json` under `after_retraining`. It keeps the 43-output classifier and uses classes `[1,3]` for calibration, training, and accuracy by default. Pass `--set selected_classes=null` to include all 43 classes, or add `--set dataset.class_subset=similar` or `--set dataset.class_subset=distinct` to select a named subset. As in `smoke-all`, the base models start from random weights.
 
 The GTSRB preset enables [Torchvision's dataset download](https://docs.pytorch.org/vision/stable/generated/torchvision.datasets.GTSRB.html) to `data/gtsrb` on first use. To use an existing Torchvision-format copy, pass `--set dataset.root=/path/to/gtsrb --set dataset.download=false`. The loader expects the `gtsrb/GTSRB/Training` and `gtsrb/GTSRB/Final_Test/Images` directories and the `gtsrb/GT-final_test.csv` file below that root. The preset requires the regular project dependencies and makes no pretrained-weight downloads.
 

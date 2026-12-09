@@ -42,7 +42,7 @@ PRESET_NAMES = {
     "29": "efficientnet-smoke",
 }
 EXTRA_PRESETS = ("paper", "class-counts", "smoke", "smoke-all", "smoke-gtsrb", "finetune-gtsrb",
-                 "finetune-cifar100", "cifar100-similar", "cifar100-distinct", "pruning-curve")
+                 "finetune-cifar100", "cifar100-similar", "cifar100-distinct", "pruning-curve", "dataset-smoke")
 SMOKE_CONFIG = {
     "dataset": "synthetic", "selected_classes": [1, 3], "num_pruning_samples": 2,
     "training.use_pretrained_model": False, "training.retrain_after_pruning": False,
@@ -128,6 +128,26 @@ def cifar100_matrix(subset):
 
 
 def preset(name, retrain_control=False):
+    if name == "dataset-smoke":
+        base = {
+            "model": "resnet18", "pruning": "torchpruner", "pruning.attribution": "taylor",
+            "pruning.ratio_mode": "target", "pruning.pruning_ratio": 0.30,
+            "training.use_pretrained_model": True, "training.train": False,
+            "training.retrain_after_pruning": True, "training.retrain_epochs": 5,
+            "training.batch_size_train": 16, "training.batch_size_test": 16,
+            "replace_last_layer": True, "num_pruning_samples": 8,
+            "dataset.subsample_size_per_class": 64, "evaluation.count_flops": False,
+        }
+        for dataset in ("gtsrb", "imagenet", "cifar100"):
+            for subset in ("distinct", "similar"):
+                run = {**base, "dataset": dataset}
+                if dataset == "imagenet":
+                    run["selected_classes"] = SUBSETS[subset]
+                else:
+                    run["dataset.class_subset"] = subset
+                    run["dataset.download"] = True
+                yield run
+        return
     if name == "pruning-curve":
         yield {
             "dataset": "cifar100", "dataset.download": True,

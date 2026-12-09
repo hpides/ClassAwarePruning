@@ -67,9 +67,10 @@ class Cifar100Tests(unittest.TestCase):
         similar = selected_classes(self.config("dataset.class_subset=similar"))
         distinct = selected_classes(self.config("dataset.class_subset=distinct"))
         self.assertEqual([CLASSES[index] for index in similar],
-                         ["bear", "leopard", "lion", "tiger", "wolf", "fox", "porcupine", "possum", "raccoon", "skunk"])
+                         ["maple_tree", "oak_tree", "palm_tree", "pine_tree", "willow_tree",
+                          "orchid", "poppy", "rose", "sunflower", "tulip"])
         self.assertEqual([CLASSES[index] for index in distinct],
-                         ["apple", "aquarium_fish", "bicycle", "bottle", "cloud", "keyboard", "orchid", "road", "wardrobe", "worm"])
+                         ["apple", "aquarium_fish", "bicycle", "bottle", "cloud", "keyboard", "turtle", "road", "wardrobe", "worm"])
         self.assertEqual(len(set(similar)), 10)
         self.assertEqual(len(set(distinct)), 10)
         self.assertTrue(set(similar).isdisjoint(distinct))
