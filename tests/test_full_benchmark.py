@@ -39,6 +39,11 @@ class FullBenchmarkTests(unittest.TestCase):
             self.assertGreater(row["retraining_seconds"], 0)
             path = Path(row["checkpoint"])
             self.assertEqual(path.parent, checkpoint_dir)
+            self.assertEqual(
+                path.name,
+                f"resnet18__synthetic__ln_structured__input-25.00pct"
+                f"__actual-{100 * row['parameter_reduction']:.2f}pct__001.pt",
+            )
             checkpoint = torch.load(path, weights_only=True)
             self.assertEqual(checkpoint["best_epoch"], 2)
             self.assertEqual(checkpoint["validation_accuracy_pct"], 60.0)

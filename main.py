@@ -397,15 +397,37 @@ def run(cfg, output):
             row["after_pruning"] = immediate
         if "flops" in baseline:
             row["flops_reduction"] = 1 - model_stats["flops"] / baseline["flops"]
+        unstructured = cfg.pruning.name.startswith("unstructured_")
+        if unstructured:
+            masked = measurement.get("pruning_masked_weights")
+            if masked is None:
+                masked = sum(m.numel() - m.count_nonzero().item() for m in mask.keep.values())
+            row["masked_weights"] = masked
+            row["masked_weight_fraction"] = masked / sum(counts.values())
+            row["effective_parameter_reduction"] = 1 - (model_stats["parameters"] - masked) / baseline["parameters"]
         path = metadata = None
         if checkpoint_dir is not None:
-            path = checkpoint_dir / f"pruned-{index:03d}.pt"
+            dataset = cfg.dataset.name
+            if cfg.dataset.get("class_subset"):
+                dataset += f"-{cfg.dataset.class_subset}"
+            method = cfg.pruning.name
+            if method == "torchpruner":
+                method += f"-{cfg.pruning.attribution}"
+            elif method == "ocap":
+                method += f"-{cfg.pruning.variant}"
+            actual = row.get("effective_parameter_reduction", row["parameter_reduction"])
+            requested = "target" if cfg.pruning.ratio_mode == "target" else "input"
+            path = checkpoint_dir / (
+                f"{cfg.model.name}__{dataset}__{method}__{requested}-{100 * ratio:.2f}pct"
+                f"__actual-{100 * actual:.2f}pct__{index:03d}.pt"
+            )
             metadata = {
                 "model": cfg.model.name, "num_classes": num_classes, "image_size": data.image_size,
                 "classes": classes, "narrowed": cfg.replace_last_layer, "plan": plan,
                 "dataset": cfg.dataset.name, "pruning": OmegaConf.to_container(cfg.pruning, resolve=True),
                 "run_name": cfg.run_name, "requested_ratio": ratio, "input_ratio": measurement["input_ratio"],
                 "parameter_reduction": row["parameter_reduction"],
+                "achieved_pruning_fraction": actual,
             }
         if cfg.training.retrain_after_pruning:
             torch.manual_seed(cfg.seed)
@@ -441,14 +463,10 @@ def run(cfg, output):
                 row["after_retraining"] = test(model, cfg.replace_last_layer)
         row["total_preparation_seconds"] = row["pruning_seconds"] + row.get("retraining_seconds", 0)
 
-        if cfg.pruning.name.startswith("unstructured_"):
+        if unstructured:
             zeros = {name: p.numel() - p.count_nonzero().item() for name, p in current_weights.items()}
             row["weight_sparsity"] = sum(zeros.values()) / sum(counts.values())
             row["layer_sparsity"] = {name: zeros[name] / count for name, count in counts.items()}
-            masked = sum(m.numel() - m.count_nonzero().item() for m in mask.keep.values())
-            row["masked_weights"] = masked
-            row["masked_weight_fraction"] = masked / sum(counts.values())
-            row["effective_parameter_reduction"] = 1 - (model_stats["parameters"] - masked) / baseline["parameters"]
 
         if path is not None:
             if not cfg.training.retrain_after_pruning:
