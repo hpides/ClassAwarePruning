@@ -87,7 +87,7 @@ def verify_weight_mask(model, mask):
 
 
 def pruning_runs(cfg, base, ratios, data, example, device):
-    """Yield the accepted variant and report the requested, applied and measured ratios."""
+    """Yield accepted variants or a measurement alone when the 100% input misses."""
     arguments = (data.calibration, example, device, data.classes)
     if cfg.pruning.ratio_mode == "raw":
         for ratio, variant in zip(ratios, prune_variants(base, cfg, ratios, *arguments)):
@@ -106,8 +106,9 @@ def pruning_runs(cfg, base, ratios, data, example, device):
     for target in ratios:
         ratio = initial_ratio(points, target)
         measured = {}
+        endpoint = None
         calibration = selection = removal = 0.0
-        for _ in range(MAX_ATTEMPTS):
+        while True:
             # Each retry starts from the original weights, then applies the configured head change.
             candidate = prune_variants(base, cfg, [ratio], *arguments)
             try:
@@ -121,6 +122,19 @@ def pruning_runs(cfg, base, ratios, data, example, device):
             masked = verify_weight_mask(model, mask) if mask.keep else 0
             achieved = (removed + masked) / baseline
             measured[ratio] = achieved
+            measurement = {
+                "requested_ratio": target, "input_ratio": ratio,
+                "achieved_pruning_fraction": achieved, "pruning_removed_parameters": removed,
+                "pruning_masked_weights": masked,
+            }
+            if ratio == 1:
+                endpoint = {
+                    **measurement, "target_status": "input_limit",
+                    "parameters": baseline - removed, "masked_weights": masked,
+                    "parameter_reduction": removed / baseline,
+                    "effective_parameter_reduction": achieved,
+                    "pruned_channels": sum(map(len, plan.values())),
+                }
             print(f"Pruning target {target:.2%} | input {ratio:.4%} | measured {achieved:.2%}", flush=True)
             within_tolerance = abs(achieved - target) <= TOLERANCE + 1e-12
             if target == 0 or within_tolerance:
@@ -131,22 +145,22 @@ def pruning_runs(cfg, base, ratios, data, example, device):
                     with mapping.update() as table:
                         mapping.merge(table, key, [point])
                         points = mapping.curve(table, key)["points"]
-                yield {
-                    "requested_ratio": target, "input_ratio": ratio,
-                    "achieved_pruning_fraction": achieved, "pruning_removed_parameters": removed,
-                    "pruning_masked_weights": masked, "pruning_attempts": len(measured),
-                }, (model, plan, mask, calibration, selection, removal)
+                yield {**measurement, "pruning_attempts": len(measured)}, (
+                    model, plan, mask, calibration, selection, removal
+                )
                 del model, plan, mask
                 break
 
             del model, plan, mask
             next_ratio = retry_ratio(measured, target)
             if next_ratio is None or len(measured) >= MAX_ATTEMPTS:
-                best = min(measured, key=lambda value: abs(measured[value] - target))
-                raise ValueError(
-                    f"Pruning target {target:.2%} was not reached within ±3 percentage points "
-                    f"after {len(measured)} attempts. Closest was {measured[best]:.2%} with input {best:.4%}."
-                )
+                if 1.0 not in measured:
+                    ratio = 1.0
+                    continue
+                print(f"Pruning target {target:.2%} missed. Recording {measured[1.0]:.2%} "
+                      "measured at 100% input.", flush=True)
+                yield {**endpoint, "pruning_attempts": len(measured)}, None
+                break
             ratio = next_ratio
 
 
@@ -172,7 +186,12 @@ def smoke_test(cfg, output, base, ratios, data, example, device):
     unstructured = cfg.pruning.name.startswith("unstructured_")
     ocap_ab = cfg.pruning.name == "ocap" and cfg.pruning.variant == "ab"
     total_weights = sum(weight.numel() for weight in weights(base).values()) if unstructured else 0
-    for measurement, (model, plan, mask, _, _, _) in variants:
+    for measurement, variant in variants:
+        if variant is None:
+            report["runs"].append(measurement)
+            write_json(output / "metrics.json", report)
+            continue
+        model, plan, mask, _, _, _ = variant
         ratio = measurement["input_ratio"]
         parameters = sum(parameter.numel() for parameter in model.parameters())
         pruned_channels = sum(map(len, plan.values()))
@@ -222,7 +241,7 @@ def smoke_test(cfg, output, base, ratios, data, example, device):
         report["runs"].append(row)
         write_json(output / "metrics.json", report)
         print(f"Pruning smoke test passed at ratio {ratio:g}", flush=True)
-        del model, mask
+        del model, mask, variant
     return report
 
 
@@ -316,6 +335,10 @@ def run(cfg, output):
     rows = None if cfg.replace_last_layer else torch.tensor(classes, device=device)
     variants = pruning_runs(cfg, base, ratios, data, example, device)
     for index, (measurement, variant) in enumerate(variants, start=1):
+        if variant is None:
+            report["runs"].append(measurement)
+            write_json(output / "metrics.json", report)
+            continue
         ratio = measurement["requested_ratio"]
         model, plan, mask, calibration, selection, removal = variant
         immediate = test(model, cfg.replace_last_layer)
@@ -371,6 +394,7 @@ def run(cfg, output):
             row["weight_sparsity"] = sum(zeros.values()) / sum(counts.values())
             row["layer_sparsity"] = {name: zeros[name] / count for name, count in counts.items()}
             masked = sum(m.numel() - m.count_nonzero().item() for m in mask.keep.values())
+            row["masked_weights"] = masked
             row["masked_weight_fraction"] = masked / sum(counts.values())
             row["effective_parameter_reduction"] = 1 - (model_stats["parameters"] - masked) / baseline["parameters"]
 

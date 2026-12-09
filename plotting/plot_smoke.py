@@ -35,6 +35,7 @@ def read_sweep(sweep):
     """Use local numbered folders, since manifests may refer to a different server."""
     points, unsupported, failed = [], {}, {}
     for entry in json.loads((sweep / "runs.json").read_text()):
+        path = sweep / f"{entry['run']:04d}" / "metrics.json"
         if entry["exit_code"]:
             overrides = dict(arg.split("=", 1) for arg in entry.get("command", []) if "=" in arg)
             model = overrides.get("model", "unknown").strip('"')
@@ -43,8 +44,8 @@ def read_sweep(sweep):
                 if f"pruning.{key}" in overrides:
                     pruning[key] = overrides[f"pruning.{key}"].strip('"')
             failed[(model, method_key(pruning))] = entry["run"]
-            continue
-        path = sweep / f"{entry['run']:04d}" / "metrics.json"
+            if not path.is_file():
+                continue
         report = json.loads(path.read_text())
         cfg = report["config"]
         model, method = cfg["model"]["name"], method_key(cfg["pruning"])
@@ -52,14 +53,15 @@ def read_sweep(sweep):
         if baseline <= 0:
             raise ValueError(f"Invalid baseline parameter count in {path}")
         for result in report["runs"]:
-            parameters = result["parameters"]
-            masked = result.get("masked_weights", 0)
+            parameters = result["parameters"] if "parameters" in result else result["model"]["parameters"]
+            masked = result.get("masked_weights", result.get("pruning_masked_weights", 0))
             removed = baseline - parameters
             if not 0 <= removed <= removed + masked <= baseline:
                 raise ValueError(f"Invalid measured parameter counts in {path}")
-            metrics = result["after_retraining"]
-            accuracy, latency = metrics["accuracy_pct"], metrics["sample_latency_ms"]
-            if not isfinite(accuracy) or not 0 <= accuracy <= 100 or not isfinite(latency) or latency < 0:
+            limit = result.get("target_status") == "input_limit"
+            metrics = {} if limit else result["after_retraining"]
+            accuracy, latency = metrics.get("accuracy_pct"), metrics.get("sample_latency_ms")
+            if not limit and (not isfinite(accuracy) or not 0 <= accuracy <= 100 or not isfinite(latency) or latency < 0):
                 raise ValueError(f"Invalid test metrics in {path}")
             points.append({
                 "run": entry["run"], "model": model, "method": method,
@@ -69,6 +71,7 @@ def read_sweep(sweep):
                 "parameters": parameters, "removed_parameters": removed, "masked_weights": masked,
                 "physical_fraction": removed / baseline, "effective_fraction": (removed + masked) / baseline,
                 "test_accuracy_pct": accuracy, "sample_latency_ms": latency,
+                "target_status": result.get("target_status"),
                 "test_samples": result.get("test_samples"),
                 "batch_size_test": cfg["training"]["batch_size_test"],
             })
@@ -105,7 +108,8 @@ def plot_sweep(sweep, *, degree="effective", dpi=150):
                              figsize=(3.5 * len(methods) + 1, 2.8 * len(models) + 2.3))
     fig.subplots_adjust(left=.045, right=.97, top=.90, bottom=.08, wspace=.70, hspace=.45)
     for row, model in enumerate(models):
-        latency_max = max((point["sample_latency_ms"] for point in points if point["model"] == model), default=0)
+        latency_max = max((point["sample_latency_ms"] for point in points
+                           if point["model"] == model and point["sample_latency_ms"] is not None), default=0)
         for col, method in enumerate(methods):
             ax = axes[row, col]
             if row == 0:
@@ -123,6 +127,9 @@ def plot_sweep(sweep, *, degree="effective", dpi=150):
                 ax.set_yticks([])
                 continue
             latency_ax = ax.twinx()
+            for point in values:
+                if point["target_status"] == "input_limit":
+                    ax.axvline(point[f"{degree}_fraction"], color="#666666", linestyle=":", linewidth=1.5)
             x = [point[f"{degree}_fraction"] for point in values]
             ax.plot(x, [point["test_accuracy_pct"] for point in values], color=blue,
                     marker="o", markersize=5, linewidth=1.5)
@@ -155,12 +162,15 @@ def plot_sweep(sweep, *, degree="effective", dpi=150):
     label = "(removed parameters + masked weights) / original parameters" if degree == "effective" else \
             "physically removed parameters / original parameters"
     fig.supxlabel(f"Actual pruning degree: {label}", y=.047, fontsize=15)
-    note = ("Structured methods use physical parameter removal; unstructured methods use masked weights. "
-            if degree == "effective" else "Unstructured methods have zero physical parameter removal. ")
+    note = ("Effective reduction includes physically removed parameters and remaining masked weights. "
+            if degree == "effective" else "Physical reduction includes any classifier narrowing. ")
     single_points = all(len(values) == 1 for values in grouped.values())
     note += ("One measured degree per pair: markers show observations; no curves can be inferred. " if single_points else
              "Lines connect measured degrees. ")
-    note += "Accuracy axis: 0–100%. Latency scale is shared within each model row."
+    if any(point["target_status"] == "input_limit" for point in points):
+        note += "Gray dotted lines mark measured results at 100% input that missed the target."
+    else:
+        note += "Accuracy axis: 0–100%. Latency scale is shared within each model row."
     fig.text(.5, .022, note, ha="center", fontsize=11)
     output = sweep / "plots"
     output.mkdir(exist_ok=True)

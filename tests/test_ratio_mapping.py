@@ -22,7 +22,7 @@ class PruningTargetTests(unittest.TestCase):
                 f"pruning.mapping_path={path}",
             ])
 
-    def test_retry_reuses_success_and_unreachable_target_does_not_save(self):
+    def test_retry_reuses_success_and_reports_unreachable_endpoint(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "mapping.json"
             cfg = self.config(path)
@@ -45,6 +45,34 @@ class PruningTargetTests(unittest.TestCase):
                 self.assertEqual(inputs, [first["input_ratio"]])
                 self.assertEqual(second["pruning_attempts"], 1)
                 saved = Mapping(path).read()
-                with self.assertRaisesRegex(ValueError, "Closest was 74.00%"):
-                    list(pruning_runs(cfg, base, [0.95], data, None, None))
+                [(limit, variant), (following, _)] = list(pruning_runs(cfg, base, [0.95, 0.5], data, None, None))
+                self.assertIsNone(variant)
+                self.assertEqual(limit["target_status"], "input_limit")
+                self.assertEqual(limit["input_ratio"], 1.0)
+                self.assertEqual(limit["achieved_pruning_fraction"], 0.74)
+                self.assertEqual(limit["parameters"], 26)
+                self.assertEqual(following["achieved_pruning_fraction"], second["achieved_pruning_fraction"])
                 self.assertEqual(Mapping(path).read(), saved)
+
+    def test_exhausted_search_tries_endpoint_and_applies_normal_tolerance(self):
+        for endpoint_removal in (74, 90, 99):
+            with self.subTest(endpoint_removal=endpoint_removal), TemporaryDirectory() as directory:
+                cfg = self.config(Path(directory) / "mapping.json")
+                base = nn.Linear(100, 1, bias=False)
+                data = SimpleNamespace(classes=[0, 1], calibration=None, calibration_counts={}, image_size=32)
+                inputs = []
+
+                def variants(base, cfg, ratios, *args):
+                    ratio, = ratios
+                    inputs.append(ratio)
+                    removed = endpoint_removal if ratio == 1 else 70
+                    yield nn.Linear(100 - removed, 1, bias=False), {}, WeightMask({}), 0, 0, 0
+
+                with patch("main.prune_variants", side_effect=variants), patch("main.MAX_ATTEMPTS", 1):
+                    [(result, variant)] = list(pruning_runs(cfg, base, [0.9], data, None, None))
+                self.assertEqual(inputs, [0.9, 1.0])
+                self.assertEqual(result["pruning_attempts"], 2)
+                self.assertEqual(result["achieved_pruning_fraction"], endpoint_removal / 100)
+                self.assertEqual(variant is not None, endpoint_removal == 90)
+                if variant is None:
+                    self.assertEqual(result["target_status"], "input_limit")
