@@ -30,7 +30,7 @@ python experiments.py --experiment smoke-all --execute --set device=cpu
 
 In a new shell, run `conda activate cap-v2` again before launching experiments.
 
-For an x86-64 Linux server with an NVIDIA GPU and a driver compatible with CUDA 12.6, use `environment.cuda.yml`.
+For an x86-64 Linux server with an NVIDIA GPU supported by the PyTorch CUDA 12.6 wheels, use `environment.cuda.yml`. For Blackwell GPUs such as the RTX PRO 6000, use `conda env create -f environment.blackwell.yml -n cap` and `conda activate cap`. That file uses the [PyTorch CUDA 12.8 wheels](https://pytorch.org/blog/pytorch-2-7/) with Blackwell support.
 
 ```bash
 conda env create -f environment.cuda.yml
