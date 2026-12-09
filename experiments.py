@@ -136,7 +136,7 @@ def preset(name, retrain_control=False):
             "training.retrain_after_pruning": True, "training.retrain_epochs": 5,
             "training.batch_size_train": 16, "training.batch_size_test": 16,
             "replace_last_layer": True, "num_pruning_samples": 8,
-            "dataset.subsample_size_per_class": 64, "evaluation.count_flops": False,
+            "dataset.subsample_size_per_class": 64,
         }
         for dataset in ("gtsrb", "imagenet", "cifar100"):
             for subset in ("distinct", "similar"):

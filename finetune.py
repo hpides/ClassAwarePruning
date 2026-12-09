@@ -13,6 +13,7 @@ import torch
 from data import NORMALIZATION, class_ids, make_loaders, model_num_classes
 from evaluation import accuracy
 from models import MODELS, build_model
+from pruning.gpu_tracking import GPUTracker
 from training import fit
 
 
@@ -57,11 +58,16 @@ def run(cfg, output):
     model = build_model(cfg.model.name, model_num_classes(cfg), pretrained=True,
                         imagenette_head=cfg.dataset.name == "imagenette" and not cfg.dataset.use_imagenet_labels)
     model.to(device)
+    tracker = GPUTracker(cfg.evaluation.track_gpu, device)
     print(f"Fine-tuning {cfg.model.name} on {cfg.dataset.name}, {len(class_ids(cfg))} classes, "
           f"{data.image_size}x{data.image_size} inputs, device={device}", flush=True)
     start = perf_counter()
-    training = fit(model, data.train, data.validation, device, cfg.training, checkpoint_path=checkpoint)
+    training = tracker.record(fit, model, data.train, data.validation, device, cfg.training,
+                              checkpoint_path=checkpoint)
     seconds = perf_counter() - start
+    # fit restores the best validation epoch. Test data never selects the checkpoint.
+    with tracker.measure() as test_gpu:
+        test_accuracy = accuracy(model, data.subset_test, device)
     mean, std = NORMALIZATION.get(cfg.dataset.name, NORMALIZATION["imagenet"])
     report = {
         "config": OmegaConf.to_container(cfg, resolve=True),
@@ -72,9 +78,11 @@ def run(cfg, output):
         "train_samples": len(data.train.dataset), "validation_samples": len(data.validation.dataset),
         "test_samples": len(data.subset_test.dataset),
         "training": training, "training_seconds": seconds, "checkpoint": str(checkpoint.resolve()),
-        # fit restores the best validation epoch. Test data never selects the checkpoint.
-        "test_accuracy_pct": accuracy(model, data.subset_test, device),
+        "test_accuracy_pct": test_accuracy,
+        **tracker.metadata,
     }
+    if test_gpu is not None:
+        report["test_gpu"] = test_gpu
     temporary = output / "metrics.json.tmp"
     temporary.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     temporary.replace(output / "metrics.json")

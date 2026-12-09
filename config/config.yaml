@@ -52,6 +52,7 @@ evaluation:
   retraining_smoke_test: false
   warmup_batches: 2
   count_flops: true
+  track_gpu: true
   save_models: false
 
 hydra:

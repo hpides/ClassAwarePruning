@@ -16,6 +16,7 @@ from data import class_ids, make_loaders, model_num_classes, selected_classes
 from evaluation import evaluate, profile_model
 from models import build_model, classifier, select_classes
 from pruning import DATA_FREE, prune_variants, synchronize, validate_method
+from pruning.gpu_tracking import GPUTracker
 from pruning.ratio_mapping import DEFAULT_PATH, MAX_ATTEMPTS, TOLERANCE, Mapping, context, initial_ratio, retry_ratio
 from pruning.structure import apply_plan
 from pruning.unstructured import WeightMask, global_masks, weight_scores, weights
@@ -164,7 +165,7 @@ def pruning_runs(cfg, base, ratios, data, example, device):
             ratio = next_ratio
 
 
-def smoke_test(cfg, output, base, ratios, data, example, device):
+def smoke_test(cfg, output, base, ratios, data, example, device, tracker):
     if cfg.replace_last_layer or (cfg.pruning.ratio_mode == "raw" and any(ratio <= 0 for ratio in ratios)):
         raise ValueError("Pruning smoke tests require replace_last_layer=false and positive ratios in raw mode.")
     _, head = classifier(base)
@@ -181,12 +182,14 @@ def smoke_test(cfg, output, base, ratios, data, example, device):
         "calibration_samples_per_class": data.calibration_counts,
         "baseline": {"parameters": base_parameters},
         "runs": [],
+        **tracker.metadata,
     }
     variants = pruning_runs(cfg, base, ratios, data, example, device)
     unstructured = cfg.pruning.name.startswith("unstructured_")
     ocap_ab = cfg.pruning.name == "ocap" and cfg.pruning.variant == "ab"
     total_weights = sum(weight.numel() for weight in weights(base).values()) if unstructured else 0
-    for measurement, variant in variants:
+    for (measurement, variant), pruning_gpu in tracker.pruning(variants):
+        measurement.update(pruning_gpu)
         if variant is None:
             report["runs"].append(measurement)
             write_json(output / "metrics.json", report)
@@ -209,7 +212,7 @@ def smoke_test(cfg, output, base, ratios, data, example, device):
             if not valid_noop and (pruned_channels == 0 or not removed_parameters):
                 raise ValueError("Structured pruning must remove channels and reduce parameter count.")
 
-        with torch.no_grad():
+        with tracker.measure() as forward_gpu, torch.no_grad():
             images, _ = next(iter(data.subset_test))
             logits = model(images.to(device))
             if logits.shape != (len(images), head.out_features) or not torch.isfinite(logits).all():
@@ -218,13 +221,15 @@ def smoke_test(cfg, output, base, ratios, data, example, device):
             **measurement, "parameters": parameters, "masked_weights": masked_weights,
             "pruned_channels": pruned_channels, "output_shape": list(logits.shape),
         }
+        if forward_gpu is not None:
+            row["forward_check_gpu"] = forward_gpu
         if cfg.evaluation.retraining_smoke_test:
             torch.manual_seed(cfg.seed)
             data.subset_train.generator.manual_seed(cfg.seed)
             rows = torch.tensor(data.classes, device=device)
             start = perf_counter()
-            row["retraining"] = fit(
-                model, data.subset_train, data.subset_validation, device, cfg.training,
+            row["retraining"] = tracker.record(
+                fit, model, data.subset_train, data.subset_validation, device, cfg.training,
                 retrain=True, rows=rows, mask=mask,
             )
             synchronize(device)
@@ -232,8 +237,8 @@ def smoke_test(cfg, output, base, ratios, data, example, device):
             if unstructured:
                 verify_weight_mask(model, mask)
             row["test_samples"] = len(data.subset_test.dataset)
-            row["after_retraining"] = evaluate(
-                model, data.subset_test, device, data.classes, False,
+            row["after_retraining"] = tracker.record(
+                evaluate, model, data.subset_test, device, data.classes, False,
                 cfg.evaluation.warmup_batches, cfg.inference_with_onnx,
                 expected_outputs=head.out_features,
             )
@@ -245,7 +250,7 @@ def smoke_test(cfg, output, base, ratios, data, example, device):
     return report
 
 
-def pruning_curve(cfg, output, base, ratios, data, example, device):
+def pruning_curve(cfg, output, base, ratios, data, example, device, tracker):
     base.eval()
     baseline = sum(parameter.numel() for parameter in base.parameters())
     report = {
@@ -255,9 +260,10 @@ def pruning_curve(cfg, output, base, ratios, data, example, device):
         "calibration_samples_per_class": data.calibration_counts,
         "baseline": {"parameters": baseline},
         "runs": [],
+        **tracker.metadata,
     }
     variants = prune_variants(base, cfg, ratios, data.calibration, example, device, data.classes)
-    for ratio, (model, plan, mask, _, _, _) in zip(ratios, variants):
+    for ratio, ((model, plan, mask, _, _, _), pruning_gpu) in zip(ratios, tracker.pruning(variants)):
         parameters = sum(parameter.numel() for parameter in model.parameters())
         removed = baseline - parameters
         masked = sum(keep.numel() - keep.count_nonzero().item() for keep in mask.keep.values())
@@ -269,6 +275,7 @@ def pruning_curve(cfg, output, base, ratios, data, example, device):
             "pruned_channels": sum(map(len, plan.values())),
             "masked_weights": masked,
             "effective_parameter_reduction": (removed + masked) / baseline,
+            **pruning_gpu,
         })
         write_json(output / "metrics.json", report)
         print(f"Requested {ratio:.0%} | removed {removed:,} ({removed / baseline:.2%}) | "
@@ -303,20 +310,21 @@ def run(cfg, output):
     base = build_model(cfg.model.name, num_classes, pretrained=cfg.training.use_pretrained_model,
                        imagenette_head=cfg.dataset.name == "imagenette" and not cfg.dataset.use_imagenet_labels,
                        checkpoint=cfg.model.pretrained_weights_path).to(device)
+    tracker = GPUTracker(cfg.evaluation.track_gpu, device)
     print(f"{cfg.model.name} / {cfg.dataset.name} / {cfg.pruning.name} on {device}, classes {classes}", flush=True)
 
     if cfg.evaluation.pruning_curve:
-        return pruning_curve(cfg, output, base, ratios, data, example, device)
+        return pruning_curve(cfg, output, base, ratios, data, example, device, tracker)
     if cfg.evaluation.pruning_smoke_test or cfg.evaluation.retraining_smoke_test:
-        return smoke_test(cfg, output, base, ratios, data, example, device)
+        return smoke_test(cfg, output, base, ratios, data, example, device, tracker)
 
     def test(model, narrowed):
-        return evaluate(model, data.subset_test, device, classes, narrowed,
-                        cfg.evaluation.warmup_batches, cfg.inference_with_onnx)
+        return tracker.record(evaluate, model, data.subset_test, device, classes, narrowed,
+                              cfg.evaluation.warmup_batches, cfg.inference_with_onnx)
 
     base_training = None
     if cfg.training.train:
-        base_training = fit(base, data.train, data.validation, device, cfg.training)
+        base_training = tracker.record(fit, base, data.train, data.validation, device, cfg.training)
         if cfg.evaluation.save_models:
             torch.save(base.state_dict(), output / "base.pt")
 
@@ -330,11 +338,13 @@ def run(cfg, output):
         "base_training": base_training,
         "baseline": baseline,
         "runs": [],
+        **tracker.metadata,
     }
 
     rows = None if cfg.replace_last_layer else torch.tensor(classes, device=device)
     variants = pruning_runs(cfg, base, ratios, data, example, device)
-    for index, (measurement, variant) in enumerate(variants, start=1):
+    for index, ((measurement, variant), pruning_gpu) in enumerate(tracker.pruning(variants), start=1):
+        measurement.update(pruning_gpu)
         if variant is None:
             report["runs"].append(measurement)
             write_json(output / "metrics.json", report)
@@ -376,11 +386,15 @@ def run(cfg, output):
                 teacher_mask = WeightMask(global_masks(magnitude, min(1.0, excess / prunable)))
                 del magnitude
                 teacher_mask.to(device).apply(teacher)
-                fit(teacher, data.subset_train, data.subset_validation, device, cfg.training,
-                    retrain=True, rows=rows, mask=teacher_mask)
+                teacher_training = tracker.record(
+                    fit, teacher, data.subset_train, data.subset_validation, device, cfg.training,
+                    retrain=True, rows=rows, mask=teacher_mask,
+                )
+                if "gpu" in teacher_training:
+                    row["teacher_training_gpu"] = teacher_training["gpu"]
                 del teacher_mask
-            row["retraining"] = fit(
-                model, data.subset_train, data.subset_validation, device, cfg.training,
+            row["retraining"] = tracker.record(
+                fit, model, data.subset_train, data.subset_validation, device, cfg.training,
                 retrain=True, rows=rows, mask=mask, teacher=teacher,
             )
             del teacher

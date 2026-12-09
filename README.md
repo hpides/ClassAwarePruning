@@ -185,6 +185,16 @@ GTSRB accepts `dataset.class_subset=similar` for the eight numeric maximum speed
 
 The launcher previews the exact commands by default and creates an isolated output directory for each run with `--execute`. It returns a nonzero exit code if any launched run fails and records exit codes in `runs.json`.
 
+### GPU tracking
+
+GPU tracking and FLOP counting are enabled by default, including for `dataset-smoke`. Disable either with `--set evaluation.track_gpu=false` or `--set evaluation.count_flops=false`.
+
+In `metrics.json`, `gpu_tracking` describes the selected CUDA device. Training and inference metrics store their measurements under `gpu`, and each pruning ratio stores them under `pruning_gpu`. Pruning measurements include calibration when performed and any retries for that ratio. The same setting works in pruning-only runs and the baseline fine-tuning launcher.
+
+Each phase reports starting PyTorch allocation and peak allocated and reserved memory in MiB. These counts include allocations already live in the experiment process, such as a resident baseline model. When `nvidia-smi` is available, the phase also reports sampled mean and peak GPU utilization and sampled peak device memory. Those readings cover the whole GPU, including other processes and ONNX Runtime allocations. Sampled values are `null` when no readings are collected, which can occur for phases shorter than the one-second polling interval. A CPU or MPS run records that CUDA tracking is unavailable and continues.
+
+### Experiment presets
+
 ```bash
 python experiments.py --list
 python experiments.py --experiment paper --set dataset.root=/path/to/imagenet

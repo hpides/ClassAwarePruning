@@ -35,7 +35,11 @@ def onnx_predictor(model, example, device):
     provider = "CUDAExecutionProvider" if device.type == "cuda" else "CPUExecutionProvider"
     if provider not in ort.get_available_providers():
         raise ValueError(f"Install an ONNX Runtime build with {provider}.")
-    session = ort.InferenceSession(buffer.getvalue(), providers=[provider])
+    providers = [provider]
+    if device.type == "cuda":
+        device_id = device.index if device.index is not None else torch.cuda.current_device()
+        providers = [(provider, {"device_id": device_id})]
+    session = ort.InferenceSession(buffer.getvalue(), providers=providers)
 
     def predict(images):
         return torch.from_numpy(session.run(["logits"], {"images": images.numpy()})[0])
