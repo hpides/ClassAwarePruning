@@ -233,9 +233,19 @@ python experiments.py --experiment full-benchmark --execute --set device=cuda \
 
 The preset covers all supported combinations of the seven models and twelve pruning strategies or variants across the similar and distinct subsets of GTSRB, ImageNet, and CIFAR-100. CAP, structured random, and unstructured random are opt-in through `--include-pruning`. By default there are 468 jobs with 21 targets each. Omit `--execute` to preview them. The launcher expects the dataset folders `gtsrb`, `imagenet`, and `cifar100` under `--data-dir`, and the seven pretrained GTSRB and CIFAR-100 baselines under their respective repo `checkpoints/` subdirectories. ImageNet starts from the configured Torchvision weights.
 
+For a second GPU, add `--reverse` to process jobs from 0468 down to 0001 while keeping their original IDs. Use `--job-range 235 468` with `--reverse` to stop the second launcher after job 0235. Each launcher creates its own sweep and checkpoint subdirectory. To check coverage, compare successful job IDs in the two `runs.json` files. Run both launchers with the same pruning filters and experiment settings.
+
 The targets are 0%, 5%, 10%, and so on through 95%, followed by 99%. The 0% control narrows the classifier and fine-tunes it. Every other target includes classifier savings in the measured reduction. Each job uses the full training subset and up to 25 calibration images per class. For each accepted target, fine-tuning runs until validation accuracy has gone 10 consecutive epochs without strictly improving. Test accuracy, batch and sample latency, and GPU measurements are recorded for the baseline, immediately after pruning, and after restoring the best retraining checkpoint. FLOP profiling uses a synthetic input.
 
 The model file is updated atomically each time validation accuracy improves. Files go under `<checkpoint-dir>/<sweep>/<run>/` with names such as `resnet18__gtsrb-distinct__torchpruner-taylor__target-30.00pct__actual-27.72pct__007.pt`. The actual percentage counts both physical removal and masked weights. Each completed ratio lists its file in `metrics.json` alongside `retraining_seconds`, the validation history, and GPU utilization and memory measurements. To evaluate the saved weights later, call `models.load_pruned_checkpoint(path, device="cuda")` to reconstruct the pruned model and recover its output class order.
+
+To plot a full benchmark, including one that is still running, use:
+
+```bash
+python plotting/plot_full_benchmark.py outputs/sweeps/full-benchmark-20261209-164720-r6k_s_qe
+```
+
+Each subset with post-retraining measurements gets its own PNG, PDF, and CSV under `plots/<dataset>-<subset>/`. Rerun the command as new results arrive. The plots use measured pruning on the x-axis, test accuracy on the left axis, and inference latency per sample on the right. Use `--degree physical` to plot physical parameter removal alone.
 
 ## Outputs
 

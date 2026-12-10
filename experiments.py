@@ -266,6 +266,9 @@ def main():
                         help="Apply a Hydra override to every run")
     parser.add_argument("--list", action="store_true", help="List available presets")
     parser.add_argument("--execute", action="store_true", help="Launch the runs. Default is a dry run.")
+    parser.add_argument("--reverse", action="store_true", help="Run jobs in reverse order, keeping their original IDs")
+    parser.add_argument("--job-range", nargs=2, type=int, metavar=("FIRST", "LAST"),
+                        help="Run an inclusive range of original job IDs after applying pruning filters")
     parser.add_argument("--exclude-pruning", action="append", default=[], metavar="METHOD",
                         help="Exclude a pruning method from the sweep. Repeat for multiple methods.")
     parser.add_argument("--include-pruning", action="append", default=[], metavar="METHOD",
@@ -318,6 +321,14 @@ def main():
         skipped = [case for case in skipped if case.get("pruning") not in excluded]
         if not runs:
             parser.error("No runs remain after excluding pruning methods.")
+    jobs = list(enumerate(runs, 1))
+    if args.job_range:
+        first, last = args.job_range
+        if not 1 <= first <= last <= len(jobs):
+            parser.error(f"--job-range requires 1 <= FIRST <= LAST <= {len(jobs)}")
+        jobs = jobs[first - 1:last]
+    if args.reverse:
+        jobs.reverse()
     finetuning = name in {"finetune-gtsrb", "finetune-cifar100"} and not args.grid
     if finetuning and args.checkpoint_dir:
         parser.error("Use --output to place baseline fine-tuning checkpoints and metrics together.")
@@ -329,7 +340,7 @@ def main():
         sweep = Path(mkdtemp(prefix=prefix, dir=destination))
     else:
         sweep = destination / (prefix + "preview")
-    print(f"{len(runs)} runs | {'execute' if args.execute else 'dry run'} | {sweep}", flush=True)
+    print(f"{len(jobs)} runs | {'execute' if args.execute else 'dry run'} | {sweep}", flush=True)
     if skipped:
         for case in skipped:
             method = case.get("pruning.attribution", case["pruning"])
@@ -342,7 +353,7 @@ def main():
         return f"{key}={json.dumps(value, separators=(',', ':'))}"
 
     results = []
-    for index, config in enumerate(runs, 1):
+    for index, config in jobs:
         output = sweep / f"{index:04d}"
         if args.data_dir:
             config = {**config, "dataset.root": str(args.data_dir.expanduser().resolve() / config.get("dataset", "imagenet"))}
